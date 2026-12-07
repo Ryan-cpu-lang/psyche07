@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#050806">
+<title>身份核验 · PSYCHE-07</title>
+<!--
+  单文件登录页 · 异常精神状态研究总局
+  ------------------------------------------------------------
+  · 双击即可打开，无依赖、无外部资源（字体均为系统字体）。
+  · 默认「本地演示模式」：账号 07-DELTA / 凭证 psyche07。
+  · 接入云端数据库：修改本文件底部 AUTH_CONFIG（mode 改 'api' 等），
+    接口契约见注释；页面本身不需要改。
+  · 登录成功默认显示结果面板；设置 AUTH_CONFIG.redirectUrl 可直接跳转业务页。
+-->
+<style>
+  :root{
+    --bg:#050806; --panel:#0b120e;
+    --line:rgba(70,224,122,.14); --line-strong:rgba(70,224,122,.42);
+    --green:#46e07a; --green-soft:#8ff0b0; --green-dim:#2b8a4c;
+    --text:#c8d6cc; --dim:#74857a; --dimmer:#4b5a50;
+    --red:#ff5b5b; --amber:#ffc85c;
+    --mono:"Courier New","Cascadia Mono","IBM Plex Mono",ui-monospace,monospace;
+    --serif:"Songti SC","SimSun","Noto Serif SC","STSong",serif;
+    --doc:"FangSong","STFangsong","仿宋","SimSun","Noto Serif SC",serif;
+    --sans:"MiSans","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg);color:var(--text);font-family:var(--sans);
+    font-size:14px;line-height:1.6;overflow:hidden;-webkit-font-smoothing:antialiased;
+  }
+  button,input{font:inherit;color:inherit}
+  a{color:inherit;text-decoration:none}
+  ::selection{background:rgba(70,224,122,.28);color:#fff}
+
+  /* 氛围层 */
+  .bg-grid,.bg-glow,.scanlines,.vignette,.grain{position:fixed;inset:0;pointer-events:none}
+  .bg-grid{z-index:0;background-image:linear-gradient(rgba(70,224,122,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(70,224,122,.035) 1px,transparent 1px);background-size:44px 44px;mask-image:radial-gradient(ellipse at 50% 40%,#000 30%,transparent 80%)}
+  .bg-glow{z-index:0;background:radial-gradient(ellipse 60% 45% at 50% -10%,rgba(70,224,122,.10),transparent 70%),radial-gradient(ellipse 40% 30% at 100% 100%,rgba(255,91,91,.05),transparent 70%)}
+  .scanlines{z-index:90;background:repeating-linear-gradient(to bottom,rgba(255,255,255,.024) 0px,rgba(255,255,255,.024) 1px,transparent 1px,transparent 3px);opacity:.55;animation:scanDrift 9s linear infinite}
+  @keyframes scanDrift{from{background-position-y:0}to{background-position-y:24px}}
+  .vignette{z-index:91;background:radial-gradient(ellipse at 50% 45%,transparent 45%,rgba(0,0,0,.55) 100%)}
+  .grain{z-index:92;opacity:.05;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");animation:grainShift .9s steps(3) infinite}
+  @keyframes grainShift{0%{transform:translate(0,0)}33%{transform:translate(-2%,1%)}66%{transform:translate(1%,-2%)}100%{transform:translate(0,0)}}
+
+  /* 布局 */
+  .auth-screen{position:relative;z-index:5;display:grid;grid-template-columns:1.05fr .95fr;height:100vh;height:100dvh}
+  .auth-left{
+    display:flex;flex-direction:column;justify-content:center;gap:18px;padding:48px 56px;
+    border-right:1px solid var(--line);
+    background:radial-gradient(ellipse 70% 50% at 20% 10%,rgba(70,224,122,.08),transparent 65%),linear-gradient(180deg,rgba(8,13,10,.7),rgba(5,8,6,.9));
+    overflow-y:auto;
+  }
+  .auth-right{display:flex;align-items:center;justify-content:center;padding:40px 32px;overflow-y:auto}
+
+  /* 左栏品牌 */
+  .emblem{width:88px;height:88px;margin-bottom:16px;color:var(--green);filter:drop-shadow(0 0 14px rgba(70,224,122,.45));animation:emblemPulse 4.5s ease-in-out infinite}
+  @keyframes emblemPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.86;transform:scale(1.015)}}
+  .auth-brand h1{
+    font-family:var(--serif);font-size:clamp(24px,2.6vw,34px);letter-spacing:.14em;color:var(--green);
+    text-shadow:0 0 10px rgba(70,224,122,.45);margin-bottom:8px;font-weight:700;
+  }
+  .auth-brand .en{font-family:var(--sans);font-size:9px;letter-spacing:.26em;color:var(--dim);text-transform:uppercase;margin-bottom:18px}
+  .classified{
+    display:inline-block;font-family:var(--mono);font-size:11px;letter-spacing:.3em;color:var(--red);
+    border:1px solid rgba(255,91,91,.5);
+    background:linear-gradient(135deg,rgba(255,91,91,.14),rgba(255,91,91,.04));
+    padding:6px 16px;margin-bottom:18px;
+  }
+  .auth-brand .lede{font-family:var(--doc);font-size:13px;line-height:2;color:var(--dim);max-width:420px;margin-bottom:14px}
+  .auth-brand .quote-line{font-family:var(--serif);font-size:13px;color:rgba(143,240,176,.75);font-style:italic}
+  .auth-brand .quote-line::before{content:"「";opacity:.4;margin-right:2px}
+  .auth-brand .quote-line::after{content:"」";opacity:.4;margin-left:2px}
+  .auth-status{margin-top:10px;border-top:1px dashed rgba(255,255,255,.08);padding-top:14px;display:flex;flex-direction:column;gap:7px;max-width:380px}
+  .auth-status .row{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:10px;color:var(--dim);letter-spacing:.06em}
+  .auth-status .row i{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 6px var(--green);flex:none}
+  .auth-status .row.warn i{background:var(--amber);box-shadow:0 0 6px var(--amber)}
+  .auth-status .row b{color:var(--text);font-weight:500}
+  .auth-status .row span{margin-left:auto;color:var(--dimmer)}
+
+  /* 表单卡片 */
+  .auth-card{
+    position:relative;width:min(430px,100%);
+    border:1px solid rgba(70,224,122,.28);
+    background:linear-gradient(180deg,rgba(13,21,16,.95),rgba(6,10,8,.97));
+    box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 40px rgba(70,224,122,.06);
+    animation:cardIn .45s ease both;
+  }
+  @keyframes cardIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .auth-card::before,.auth-card::after{content:"";position:absolute;width:10px;height:10px;border-color:var(--line-strong);border-style:solid}
+  .auth-card::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+  .auth-card::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+  .auth-card-bar{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line);background:rgba(70,224,122,.04);font-family:var(--mono);font-size:9px;letter-spacing:.2em;color:var(--green-dim)}
+  .auth-card-bar .dots{display:flex;gap:4px;margin-right:4px}
+  .auth-card-bar .dots i{width:6px;height:6px;border-radius:50%;background:rgba(70,224,122,.4)}
+  .auth-card-body{padding:24px 26px 22px}
+  .auth-title{font-family:var(--serif);font-size:21px;letter-spacing:.1em;color:var(--text);margin-bottom:4px;font-weight:600}
+  .auth-sub{font-family:var(--mono);font-size:9px;letter-spacing:.16em;color:var(--dimmer);margin-bottom:20px}
+  .auth-tabs{display:flex;gap:16px;margin-bottom:18px;border-bottom:1px solid var(--line)}
+  .auth-tabs button{
+    background:none;border:0;cursor:pointer;padding:0 2px 8px;font-family:var(--sans);font-size:12px;
+    letter-spacing:.1em;color:var(--dim);border-bottom:1px solid transparent;margin-bottom:-1px;
+  }
+  .auth-tabs button.active{color:var(--green);border-bottom-color:var(--green);text-shadow:0 0 8px rgba(70,224,122,.4)}
+
+  .field{margin-bottom:14px}
+  .field label{display:flex;align-items:center;justify-content:space-between;font-family:var(--sans);font-size:10px;letter-spacing:.12em;color:var(--dim);margin-bottom:6px}
+  .field label .hint{color:var(--dimmer);letter-spacing:.06em;font-size:9px}
+  .input{
+    width:100%;height:42px;background:rgba(4,8,6,.9);border:1px solid var(--line);color:var(--text);
+    padding:0 12px;font-family:var(--mono);font-size:13px;letter-spacing:.06em;outline:none;
+    transition:border-color .18s,box-shadow .18s;border-radius:0;
+  }
+  .input:focus{border-color:var(--line-strong);box-shadow:0 0 0 1px rgba(70,224,122,.12),0 0 18px rgba(70,224,122,.08)}
+  .input::placeholder{color:var(--dimmer);font-size:11px;letter-spacing:.04em}
+  .input.err{border-color:rgba(255,91,91,.6)}
+  .pass-wrap{position:relative}
+  .pass-wrap .input{padding-right:44px}
+  .pass-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:30px;height:30px;border:0;background:transparent;color:var(--dimmer);cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .pass-toggle:hover{color:var(--green)}
+  .pass-toggle svg{width:15px;height:15px}
+
+  .captcha-row{display:flex;gap:10px;align-items:center}
+  .captcha-row .input{flex:1;letter-spacing:.28em;text-transform:uppercase}
+  #captchaCanvas{width:118px;height:42px;border:1px solid var(--line);background:#050a07;cursor:pointer;flex:none}
+  #captchaCanvas:hover{border-color:var(--line-strong)}
+
+  .checkbox{display:flex;align-items:center;gap:8px;font-family:var(--sans);font-size:11px;color:var(--dim);cursor:pointer;user-select:none;margin:4px 0 14px}
+  .checkbox input{width:13px;height:13px;accent-color:var(--green)}
+  .checkbox a{color:var(--green-dim)}
+  .checkbox a:hover{color:var(--green)}
+
+  .form-error{min-height:18px;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--red);margin:0 0 10px;line-height:1.6}
+  .form-error.show{animation:shake .4s}
+  @keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(2px)}}
+
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 26px;
+    border:1px solid var(--line-strong);border-radius:2px;background:transparent;color:var(--green);
+    font-family:var(--sans);font-size:12px;letter-spacing:.14em;font-weight:500;cursor:pointer;
+    transition:transform .18s,box-shadow .18s,background .18s,border-color .18s;
+  }
+  .btn:hover{transform:translateY(-1px);border-color:var(--green);box-shadow:0 0 24px rgba(70,224,122,.28)}
+  .btn:disabled{opacity:.5;cursor:wait;transform:none;box-shadow:none}
+  .btn.primary{background:linear-gradient(135deg,#46e07a,#2f9e55);border-color:rgba(143,240,176,.6);color:#04140a;font-weight:700;box-shadow:0 0 22px rgba(70,224,122,.35),inset 0 1px 0 rgba(255,255,255,.35)}
+  .btn.primary:hover{box-shadow:0 0 34px rgba(70,224,122,.55),inset 0 1px 0 rgba(255,255,255,.45)}
+  .btn.block{width:100%}
+
+  .auth-links{display:flex;justify-content:space-between;gap:10px;margin-top:14px;font-family:var(--sans);font-size:10px;color:var(--dimmer);letter-spacing:.06em}
+  .auth-links a,.auth-links button{color:var(--green-dim);background:none;border:0;cursor:pointer;padding:0;font-size:10px}
+  .auth-links a:hover,.auth-links button:hover{color:var(--green)}
+  .auth-hint{margin-top:16px;border:1px dashed rgba(70,224,122,.18);padding:10px 12px;font-size:11px;line-height:1.9;color:var(--dim);font-family:var(--sans)}
+  .auth-hint b{font-family:var(--mono);color:var(--green);font-weight:500;letter-spacing:.06em}
+  .auth-hint .fill{color:var(--green-dim);text-decoration:underline;cursor:pointer;background:none;border:0;padding:0;font-size:11px}
+  .auth-hint .fill:hover{color:var(--green)}
+  .auth-foot{margin-top:16px;padding-top:12px;border-top:1px dashed rgba(255,255,255,.06);font-family:var(--mono);font-size:9px;line-height:1.9;color:var(--dimmer);letter-spacing:.08em}
+  .auth-foot .warn{color:rgba(255,200,92,.75)}
+
+  /* 成功面板 */
+  .success-head{text-align:center;padding:6px 0 16px}
+  .success-head .ok{width:56px;height:56px;margin:0 auto 12px;border:1px solid var(--line-strong);border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--green);box-shadow:0 0 22px rgba(70,224,122,.25)}
+  .success-head h3{font-family:var(--serif);font-size:20px;letter-spacing:.14em;color:var(--green);text-shadow:0 0 10px rgba(70,224,122,.4);font-weight:600}
+  .success-head p{font-family:var(--mono);font-size:9px;letter-spacing:.16em;color:var(--dimmer);margin-top:4px}
+  .success-meta{border:1px solid var(--line);background:rgba(5,10,7,.5);padding:12px 14px;margin:14px 0;display:flex;flex-direction:column;gap:7px}
+  .success-meta .row{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:.06em}
+  .success-meta .row b{color:var(--text);font-weight:500}
+  .success-note{font-family:var(--doc);font-size:12px;color:var(--dim);line-height:1.9;margin-bottom:14px}
+
+  .toast{position:fixed;left:50%;top:16px;transform:translateX(-50%) translateY(-6px);z-index:130;padding:9px 16px;border:1px solid rgba(255,200,92,.4);background:rgba(30,21,6,.95);color:var(--amber);font-family:var(--mono);font-size:11px;letter-spacing:.06em;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;max-width:90vw}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.red{border-color:rgba(255,91,91,.45);background:rgba(30,8,8,.95);color:var(--red)}
+  .whisper{position:fixed;right:18px;bottom:16px;z-index:95;max-width:300px;font-family:var(--mono);font-size:10px;letter-spacing:.1em;color:rgba(143,240,176,.5);opacity:0;transition:opacity 1.4s ease;pointer-events:none}
+  .whisper.show{opacity:1}
+  [hidden]{display:none !important}
+
+  @media (max-width:900px){
+    .auth-screen{grid-template-columns:1fr}
+    .auth-left{display:none}
+    .auth-right{padding:22px 14px;align-items:flex-start}
+    .auth-card{margin-top:7vh}
+    .auth-card-body{padding:20px 18px 18px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
+  }
+
+  /* ============ 可读性 v3：提亮 & 字号 ============ */
+  :root{
+    --bg:#070b08; --panel:#0d1612;
+    --line:rgba(85,239,141,.22); --line-strong:rgba(85,239,141,.52);
+    --green:#55ef8d; --green-soft:#a7f7c4; --green-dim:#5cbe80;
+    --text:#e6efe9; --dim:#a9bcb0; --dimmer:#7d9184;
+    --red:#ff7b7b; --amber:#ffd47e;
+  }
+  /* 氛围层压到内容下方，文字不再被扫描线/噪点糊住 */
+  .scanlines{z-index:1;opacity:.28}
+  .grain{z-index:1;opacity:.03}
+  .vignette{z-index:2;background:radial-gradient(ellipse at 50% 45%,transparent 55%,rgba(0,0,0,.42) 100%)}
+  .auth-screen{z-index:5}
+  .auth-card{background:linear-gradient(180deg,rgba(18,30,23,.96),rgba(9,14,11,.97))}
+
+  .auth-brand .en{font-size:10px;color:var(--dim);letter-spacing:.2em}
+  .auth-brand .lede{color:var(--dim);font-size:14px}
+  .auth-brand .quote-line{color:rgba(167,247,196,.82);font-size:14px}
+  .auth-status .row{font-size:11px;color:var(--dim)}
+  .auth-status .row span{color:var(--dimmer)}
+  .auth-card-bar{font-size:10px;color:var(--green-dim)}
+  .auth-sub{font-size:10px;color:var(--dim);letter-spacing:.12em}
+  .auth-tabs button{font-size:13px;color:var(--dim)}
+  .field label{font-size:11px;color:var(--dim)}
+  .field label .hint{font-size:10px;color:var(--dimmer)}
+  .input{font-size:13.5px}
+  .input::placeholder{color:#8ea294;font-size:11.5px}
+  .checkbox{font-size:12px;color:var(--dim)}
+  .form-error{font-size:12px}
+  .auth-links{font-size:11px;color:var(--dimmer)}
+  .auth-links a,.auth-links button{font-size:11px;color:var(--green-dim)}
+  .auth-hint{font-size:12px;color:var(--dim);line-height:1.9}
+  .auth-foot{font-size:10px;color:var(--dim);letter-spacing:.06em}
+  .auth-foot .warn{color:rgba(255,212,126,.9)}
+  .success-note{font-size:13px;color:var(--dim)}
+  .success-meta .row{font-size:12px;color:var(--dim)}
+  .success-head p{font-size:10px;color:var(--dim);letter-spacing:.12em}
+  .toast{font-size:12px}
+  .whisper{font-size:11px;color:rgba(167,247,196,.55)}
+</style>
+</head>
+<body>
+
+<div class="bg-grid"></div>
+<div class="bg-glow"></div>
+<div class="scanlines"></div>
+<div class="vignette"></div>
+<div class="grain"></div>
+
+<main class="auth-screen">
+  <!-- 左栏 -->
+  <section class="auth-left">
+    <div class="auth-brand">
+      <div class="emblem" aria-hidden="true">
+        <svg viewBox="0 0 120 120" width="88" height="88" fill="none" stroke="currentColor">
+          <circle cx="60" cy="60" r="54" stroke-width="1.2" opacity=".85"/>
+          <circle cx="60" cy="60" r="46" stroke-width="1" opacity=".5" stroke-dasharray="3 5"/>
+          <circle cx="60" cy="60" r="34" stroke-width="1.4" opacity=".9"/>
+          <path d="M34 60c7-10 15-15 26-15s19 5 26 15c-7 10-15 15-26 15s-19-5-26-15z" stroke-width="1.4"/>
+          <circle cx="60" cy="60" r="7.5" stroke-width="1.4"/>
+          <circle cx="60" cy="60" r="2.6" fill="currentColor" stroke="none"/>
+          <path d="M60 4v9M60 107v9M4 60h9M107 60h9" stroke-width="1.3"/>
+          <path d="M60 18v6M60 96v6M18 60h6M96 60h6" stroke-width="1" opacity=".5"/>
+          <path d="M27 27l5 5M88 88l5 5M93 27l-5 5M32 88l-5 5" stroke-width="1" opacity=".45"/>
+          <text x="60" y="76" font-family="monospace" font-size="7" letter-spacing="1.6" text-anchor="middle" fill="currentColor" stroke="none" opacity=".7">PSYCHE-07</text>
+        </svg>
+      </div>
+      <h1>异常精神状态研究总局</h1>
+      <p class="en">BUREAU OF ANOMALOUS COGNITION · PSYCHE-07</p>
+      <div class="classified">机密等级 · 绝密</div>
+      <p class="lede">负责全球异常精神状态的监测、收容、研究与康复管理。所有记录以观测事实为准，不以患者叙述为准。</p>
+      <p class="quote-line" id="quoteLine">你以为是他们在生病，其实是世界在生病。</p>
+      <div class="auth-status">
+        <div class="row"><i></i>系统状态<span>在线</span></div>
+        <div class="row"><i></i>在册观测员<span id="accountCount">1 人</span></div>
+        <div class="row"><i></i>当前班次<span>夜班 · B 区</span></div>
+        <div class="row warn"><i></i>未登记会话<span>1</span></div>
+        <div class="row"><i></i>数据同步<span id="syncMode">本地缓存</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 右栏 -->
+  <section class="auth-right">
+    <div class="auth-card">
+      <div class="auth-card-bar"><span class="dots"><i></i><i></i><i></i></span>PSYCHE-07 · SECURE ACCESS</div>
+      <div class="auth-card-body">
+
+        <!-- 登录 -->
+        <div class="view" id="view-login">
+          <h2 class="auth-title">身份核验</h2>
+          <p class="auth-sub">IDENTITY VERIFICATION · 值班终端</p>
+          <div class="auth-tabs">
+            <button type="button" class="active" data-goto="login">登录</button>
+            <button type="button" data-goto="register">注册</button>
+          </div>
+          <form id="loginForm" novalidate>
+            <div class="field">
+              <label for="loginId">观测员编号 <span class="hint">编号 / 邮箱</span></label>
+              <input class="input" id="loginId" name="id" autocomplete="username" placeholder="例如：07-DELTA" maxlength="64" required>
+            </div>
+            <div class="field">
+              <label for="loginPwd">访问凭证 <span class="hint">区分大小写</span></label>
+              <div class="pass-wrap">
+                <input class="input" id="loginPwd" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
+                <button class="pass-toggle" type="button" data-toggle-pass="loginPwd" aria-label="显示或隐藏密码">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="loginCode">核验码 <span class="hint">点击图片可更换</span></label>
+              <div class="captcha-row">
+                <input class="input" id="loginCode" name="code" placeholder="输入右侧 4 位字符" maxlength="4" autocomplete="off" spellcheck="false">
+                <canvas id="captchaCanvas" width="118" height="42" title="点击更换核验码" role="img" aria-label="图形核验码，点击更换"></canvas>
+              </div>
+            </div>
+            <label class="checkbox"><input type="checkbox" id="loginRemember" checked> 在此终端保持登录</label>
+            <p class="form-error" id="loginError" role="alert"></p>
+            <button class="btn primary block" type="submit" id="loginSubmit">核验并进入</button>
+          </form>
+          <div class="auth-links">
+            <a href="#" data-goto="register">注册新观测员</a>
+            <a href="#" data-goto="forgot">忘记凭证？</a>
+          </div>
+          <div class="auth-hint">
+            云端账号：编号即账号，例如 <b>07-DELTA</b> → <b>07-delta@example.com</b><br>
+            还没有账号？点上方「注册新观测员」创建，注册后即可直接登录。
+          </div>
+          <div class="auth-foot">
+            连续 5 次核验失败将临时锁定访问。<br>
+            <span class="warn">所有访问行为均写入观测日志。</span>
+          </div>
+        </div>
+
+        <!-- 注册 -->
+        <div class="view" id="view-register" hidden>
+          <h2 class="auth-title">登记观测员</h2>
+          <p class="auth-sub">NEW OBSERVER REGISTRATION</p>
+          <div class="auth-tabs">
+            <button type="button" data-goto="login">登录</button>
+            <button type="button" class="active" data-goto="register">注册</button>
+          </div>
+          <form id="registerForm" novalidate>
+            <div class="field">
+              <label for="regId">观测员编号 <span class="hint">3–16 位字母 / 数字 / - _</span></label>
+              <input class="input" id="regId" autocomplete="username" placeholder="例如：07-DELTA" maxlength="16" required>
+            </div>
+            <div class="field">
+              <label for="regName">显示名 <span class="hint">2–16 字</span></label>
+              <input class="input" id="regName" autocomplete="nickname" placeholder="值班时显示的名字" maxlength="16" required>
+            </div>
+            <div class="field">
+              <label for="regPwd">设置凭证 <span class="hint">6–20 位</span></label>
+              <div class="pass-wrap">
+                <input class="input" id="regPwd" type="password" autocomplete="new-password" placeholder="至少 6 位" required>
+                <button class="pass-toggle" type="button" data-toggle-pass="regPwd" aria-label="显示或隐藏密码">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="regPwd2">确认凭证</label>
+              <input class="input" id="regPwd2" type="password" autocomplete="new-password" placeholder="再输入一次" required>
+            </div>
+            <div class="field">
+              <label for="regCode">核验码 <span class="hint">点击图片可更换</span></label>
+              <div class="captcha-row">
+                <input class="input" id="regCode" placeholder="输入右侧 4 位字符" maxlength="4" autocomplete="off" spellcheck="false">
+                <canvas id="captchaCanvas2" width="118" height="42" title="点击更换核验码" role="img" aria-label="图形核验码，点击更换"></canvas>
+              </div>
+            </div>
+            <label class="checkbox"><input type="checkbox" id="regAgree"> 我已阅读并同意《观测员守则》与《归档条例》</label>
+            <p class="form-error" id="registerError" role="alert"></p>
+            <button class="btn primary block" type="submit" id="registerSubmit">提交登记</button>
+          </form>
+          <div class="auth-links">
+            <span>已登记过？<a href="#" data-goto="login">去登录</a></span>
+            <a href="#" data-goto="forgot">凭证找回</a>
+          </div>
+          <div class="auth-hint">注册信息仅保存在这台设备的浏览器中，不会上传。接入云端数据库后由服务端校验。</div>
+        </div>
+
+        <!-- 找回 -->
+        <div class="view" id="view-forgot" hidden>
+          <h2 class="auth-title">凭证找回</h2>
+          <p class="auth-sub">CREDENTIAL RECOVERY</p>
+          <div class="auth-tabs">
+            <button type="button" data-goto="login">登录</button>
+            <button type="button" data-goto="register">注册</button>
+          </div>
+          <form id="forgotForm" novalidate>
+            <div class="field">
+              <label for="forgotId">观测员编号</label>
+              <input class="input" id="forgotId" placeholder="输入需要找回的编号" required>
+            </div>
+            <p class="form-error" id="forgotError" role="alert"></p>
+            <button class="btn primary block" type="submit" id="forgotSubmit">提交找回申请</button>
+          </form>
+          <div class="auth-links"><span>想起来了？<a href="#" data-goto="login">返回登录</a></span></div>
+          <div class="auth-hint">提交后，值班主管会在 24 小时内核准。演示模式下不会真的发送重置凭证。</div>
+        </div>
+
+        <!-- 成功 -->
+        <div class="view" id="view-success" hidden>
+          <div class="success-head">
+            <div class="ok">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12.5l5 5L20 6.5"/></svg>
+            </div>
+            <h3>身份核验通过</h3>
+            <p>IDENTITY CONFIRMED · SESSION OPEN</p>
+          </div>
+          <div class="success-meta">
+            <div class="row"><span>观测员</span><b id="okName">—</b></div>
+            <div class="row"><span>编号</span><b id="okId">—</b></div>
+            <div class="row"><span>权限等级</span><b id="okLevel">—</b></div>
+            <div class="row"><span>会话令牌</span><b id="okToken">—</b></div>
+          </div>
+          <p class="success-note" id="okNote">登录成功。接入业务系统后，在这里跳转到主界面（设置 AUTH_CONFIG.redirectUrl），或调用 PSYCHE_LOGIN.onSuccess 回调。</p>
+          <button class="btn primary block" type="button" id="okEnter">进入系统</button>
+          <div class="auth-links"><span>不是你？<a href="#" id="okLogout">退出并重新登录</a></span></div>
+          <div class="auth-foot"><span class="warn">所有访问行为均写入观测日志。</span></div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+<div class="whisper" id="whisper"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ============================================================
+     接入云端数据库：只改这里
+     ------------------------------------------------------------
+     mode: 'local' 用浏览器本地演示账户；'api' 调用你的服务端。
+     接口约定（可改路径，返回结构支持 {token,user} 或 {data:{token,user}}）：
+       POST {apiBase}{loginPath}     { id, password }            -> { token, user:{id,name,level} }
+       POST {apiBase}{registerPath}  { id, name, password }      -> { token, user }
+       GET  {apiBase}{mePath}        Header: Authorization: Bearer <token> -> { user }
+       POST {apiBase}{logoutPath}    Header: Authorization: Bearer <token>
+     注意：页面若从 file:// 打开并请求远程接口，需要服务端允许 CORS；
+     正式部署时把本文件放到与接口同域的静态目录即可。
+     ============================================================ */
+  var AUTH_CONFIG = {
+    mode: 'api',                             // 'api' = 云端 Supabase；'local' 仅本地演示
+    supabaseUrl: 'https://nxncqhyxjcoyarftnorp.supabase.co',
+    supabaseKey: 'sb_publishable_2DYilcVxkEzAZ1xI9yKByg_0awbx_Pp',
+    emailDomain: 'example.com',              // 编号会拼成「编号@example.com」作为登录邮箱
+    redirectUrl: '',                         // 登录成功后跳转地址；留空则显示结果面板
+    demo: { id: '07-DELTA', password: 'psyche07' }
+  };
+
+  var SESSION_LOCAL = 'psyche.login.session.v2';
+  var SESSION_TEMP = 'psyche.login.tmp.v2';
+  var ATTEMPT_PREFIX = 'psyche.login.attempt.';
+  var communityCount = 1;
+
+  /* ---------- Supabase 云端 ---------- */
+  function emailFor(id) {
+    return String(id || '').trim().toLowerCase() + '@' + AUTH_CONFIG.emailDomain;
+  }
+  function sbUrl(path) {
+    return AUTH_CONFIG.supabaseUrl.replace(/\/$/, '') + path;
+  }
+  function sbRequest(path, options) {
+    options = options || {};
+    var headers = {
+      apikey: AUTH_CONFIG.supabaseKey,
+      Authorization: 'Bearer ' + (options.token || AUTH_CONFIG.supabaseKey)
+    };
+    if (options.body) headers['Content-Type'] = 'application/json';
+    return fetch(sbUrl(path), {
+      method: options.method || 'GET',
+      headers: headers,
+      body: options.body
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var body;
+        try { body = text ? JSON.parse(text) : {}; } catch (e) { body = { message: text }; }
+        if (!res.ok) {
+          var err = new Error(body.msg || body.message || body.error_description || '请求失败');
+          err.status = res.status;
+          err.code = body.error_code || body.code || res.status;
+          throw err;
+        }
+        return { body: body, headers: res.headers };
+      });
+    });
+  }
+  function mapUser(authUser, profile) {
+    var username = (profile && profile.username) || String(authUser.email || '').split('@')[0];
+    var role = (profile && profile.role) || 'member';
+    var level = role === 'admin' ? 3 : (role === 'moderator' ? 2 : 1);
+    return {
+      id: username,
+      name: (profile && profile.minecraft_name) || username,
+      level: level,
+      role: role,
+      uid: authUser.id,
+      email: authUser.email,
+      loginAt: new Date().toISOString()
+    };
+  }
+  function fetchProfile(uid) {
+    return sbRequest('/rest/v1/profiles?select=id,username,minecraft_name,role&id=eq.' + encodeURIComponent(uid))
+      .then(function (res) { return (res.body && res.body[0]) || null; });
+  }
+  function fetchProfileWithRetry(uid, left) {
+    left = (typeof left === 'number') ? left : 4;
+    return fetchProfile(uid).then(function (profile) {
+      if (profile || left <= 1) return profile;
+      return new Promise(function (resolve) { setTimeout(resolve, 300); })
+        .then(function () { return fetchProfileWithRetry(uid, left - 1); });
+    });
+  }
+  function isUsernameTaken(id) {
+    var pattern = String(id || '').replace(/[\\%_]/g, '\\$&');
+    return sbRequest('/rest/v1/profiles?select=id&username=ilike.' + encodeURIComponent(pattern) + '&limit=1')
+      .then(function (res) { return !!(res.body && res.body.length); });
+  }
+  function refreshCommunityCount() {
+    return fetch(sbUrl('/rest/v1/profiles?select=id'), {
+      headers: {
+        apikey: AUTH_CONFIG.supabaseKey,
+        Authorization: 'Bearer ' + AUTH_CONFIG.supabaseKey,
+        Prefer: 'count=exact',
+        Range: '0-0'
+      }
+    }).then(function (res) {
+      var range = res.headers.get('content-range') || '';
+      var total = parseInt(range.split('/')[1], 10);
+      if (!isNaN(total)) {
+        communityCount = total;
+        var el = document.getElementById('accountCount');
+        if (el) el.textContent = total + ' 人';
+      }
+    }).catch(function () {});
+  }
+  function restoreSession() {
+    var s = currentSession();
+    if (!s) return Promise.resolve(null);
+    if (s.expiresAt && s.expiresAt > Date.now()) return Promise.resolve(s.user);
+    if (!s.refresh) return Promise.resolve(s.user);
+    return sbRequest('/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: s.refresh })
+    }).then(function (res) {
+      var d = res.body;
+      var remember = false;
+      try { remember = !!localStorage.getItem(SESSION_LOCAL); } catch (e) {}
+      setSession(s.user, d.access_token, remember, {
+        refresh: d.refresh_token,
+        expiresAt: Date.now() + (d.expires_in || 3600) * 1000 - 30000
+      });
+      return s.user;
+    }).catch(function (err) {
+      if (err && (err.status === 400 || err.status === 401)) clearSession();
+      var now = currentSession();
+      return now ? now.user : null;
+    });
+  }
+
+  /* ---------- 会话 ---------- */
+  function setSession(user, token, remember, extra) {
+    extra = extra || {};
+    var payload = JSON.stringify({
+      user: user,
+      token: token,
+      refresh: extra.refresh || '',
+      expiresAt: extra.expiresAt || 0,
+      at: Date.now()
+    });
+    try {
+      localStorage.removeItem(SESSION_LOCAL);
+      sessionStorage.removeItem(SESSION_TEMP);
+      if (remember) localStorage.setItem(SESSION_LOCAL, payload);
+      else sessionStorage.setItem(SESSION_TEMP, payload);
+    } catch (e) {}
+  }
+  function currentSession() {
+    try {
+      var raw = localStorage.getItem(SESSION_LOCAL) || sessionStorage.getItem(SESSION_TEMP);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+  function clearSession() {
+    try { localStorage.removeItem(SESSION_LOCAL); sessionStorage.removeItem(SESSION_TEMP); } catch (e) {}
+  }
+
+  /* ---------- 失败锁定 ---------- */
+  function attemptInfo(id) {
+    try { var raw = sessionStorage.getItem(ATTEMPT_PREFIX + id); return raw ? JSON.parse(raw) : { count: 0, lockUntil: 0 }; }
+    catch (e) { return { count: 0, lockUntil: 0 }; }
+  }
+  function lockedFor(id) {
+    var info = attemptInfo(id);
+    var left = (info.lockUntil || 0) - Date.now();
+    return left > 0 ? Math.ceil(left / 1000) : 0;
+  }
+  function bumpAttempt(id, ok) {
+    var info = ok ? { count: 0, lockUntil: 0 } : attemptInfo(id);
+    if (!ok) {
+      info.count = (info.count || 0) + 1;
+      if (info.count >= 5) { info.lockUntil = Date.now() + 30000; info.count = 0; }
+    }
+    try { sessionStorage.setItem(ATTEMPT_PREFIX + id, JSON.stringify(info)); } catch (e) {}
+    return info;
+  }
+
+  /* ---------- 业务方法 ---------- */
+  var Auth = {
+    config: AUTH_CONFIG,
+    current: function () { var s = currentSession(); return s ? s.user : null; },
+    token: function () { var s = currentSession(); return s ? s.token : null; },
+    count: function () { return communityCount; },
+
+    login: function (id, password, remember) {
+      var locked = lockedFor(id);
+      if (locked > 0) return Promise.reject({ code: 'locked', seconds: locked });
+
+      return sbRequest('/auth/v1/token?grant_type=password', {
+        method: 'POST',
+        body: JSON.stringify({ email: emailFor(id), password: password })
+      }).then(function (res) {
+        var d = res.body;
+        return fetchProfileWithRetry(d.user.id).then(function (profile) {
+          var user = mapUser(d.user, profile);
+          bumpAttempt(id, true);
+          setSession(user, d.access_token, remember, {
+            refresh: d.refresh_token,
+            expiresAt: Date.now() + (d.expires_in || 3600) * 1000 - 30000
+          });
+          return user;
+        });
+      }).catch(function (err) {
+        var info = bumpAttempt(id, false);
+        var bad = err.status === 400 || err.status === 401;
+        throw {
+          code: bad ? 'bad_credentials' : (err.code || 'error'),
+          message: bad ? '编号或凭证不正确。' : err.message,
+          attempts: info.count,
+          seconds: lockedFor(id)
+        };
+      });
+    },
+
+    register: function (data) {
+      var id = String(data.id || '').trim(), name = String(data.name || '').trim(), password = String(data.password || '');
+      if (!/^[A-Za-z0-9_\-]{3,16}$/.test(id)) return Promise.reject({ code: 'bad_id' });
+      if (name.length < 2 || name.length > 16) return Promise.reject({ code: 'bad_name' });
+      if (password.length < 6 || password.length > 20) return Promise.reject({ code: 'bad_password' });
+
+      return isUsernameTaken(id).then(function (taken) {
+        if (taken) throw { code: 'exists' };
+        return sbRequest('/auth/v1/signup', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: emailFor(id),
+            password: password,
+            data: { username: id, minecraft_name: name }
+          })
+        });
+      }).then(function (res) {
+        var d = res.body;
+        if (!d.access_token) throw { code: 'email_confirm', message: '注册成功，但该项目仍要求邮箱验证。' };
+        return fetchProfileWithRetry(d.user.id).then(function (profile) {
+          var user = mapUser(d.user, profile);
+          setSession(user, d.access_token, true, {
+            refresh: d.refresh_token,
+            expiresAt: Date.now() + (d.expires_in || 3600) * 1000 - 30000
+          });
+          return user;
+        });
+      }).catch(function (err) {
+        if (err && (err.code === 'user_already_exists' || err.code === 'email_exists' || err.code === 'exists')) {
+          throw { code: 'exists' };
+        }
+        throw { code: err.code || 'error', message: err.message };
+      });
+    },
+
+    logout: function () {
+      var token = this.token();
+      clearSession();
+      if (token) {
+        sbRequest('/auth/v1/logout', { method: 'POST', token: token }).catch(function () {});
+      }
+    }
+  };
+
+  /* ---------- UI ---------- */
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  var captchaCode = '';
+
+  function showToast(text, red) {
+    var el = $('#toast');
+    el.textContent = text;
+    el.className = 'toast show' + (red ? ' red' : '');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(function () { el.className = 'toast' + (red ? ' red' : ''); }, 3600);
+  }
+  function showWhisper(text) {
+    var el = $('#whisper');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(showWhisper._t);
+    showWhisper._t = setTimeout(function () { el.classList.remove('show'); }, 3400);
+  }
+
+  function drawCaptcha(canvas) {
+    if (!canvas) return;
+    var ctx = canvas.getContext('2d');
+    var dpr = window.devicePixelRatio || 1;
+    var w = 118, h = 42;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    captchaCode = '';
+    for (var i = 0; i < 4; i++) captchaCode += chars[Math.floor(Math.random() * chars.length)];
+    ctx.fillStyle = '#050a07';
+    ctx.fillRect(0, 0, w, h);
+    for (var n = 0; n < 46; n++) {
+      ctx.fillStyle = 'rgba(70,224,122,' + (0.05 + Math.random() * 0.16) + ')';
+      ctx.fillRect(Math.random() * w, Math.random() * h, 1.4, 1.4);
+    }
+    for (var l = 0; l < 4; l++) {
+      ctx.strokeStyle = 'rgba(70,224,122,' + (0.1 + Math.random() * 0.18) + ')';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.random() * w, Math.random() * h);
+      ctx.lineTo(Math.random() * w, Math.random() * h);
+      ctx.stroke();
+    }
+    captchaCode.split('').forEach(function (ch, idx) {
+      ctx.save();
+      ctx.translate(14 + idx * 25, 27 + (Math.random() * 6 - 3));
+      ctx.rotate(Math.random() * 0.5 - 0.25);
+      ctx.font = 'bold ' + (20 + Math.floor(Math.random() * 4)) + 'px "Courier New", monospace';
+      ctx.fillStyle = 'rgba(143,240,176,' + (0.72 + Math.random() * 0.26) + ')';
+      ctx.shadowColor = 'rgba(70,224,122,.6)';
+      ctx.shadowBlur = 6;
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+    });
+  }
+
+  function view(name) {
+    $$('.view').forEach(function (v) { v.hidden = (v.id !== 'view-' + name); });
+    $$('.auth-tabs button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-goto') === name); });
+    var firstInput = $('#view-' + name).querySelector('input');
+    if (firstInput) setTimeout(function () { firstInput.focus(); }, 80);
+  }
+
+  function authError(id, msg) {
+    var el = $('#' + id);
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.remove('show');
+    if (msg) { void el.offsetWidth; el.classList.add('show'); }
+  }
+
+  function checkCaptcha(inputId, errorId) {
+    var input = $('#' + inputId);
+    var val = (input.value || '').trim().toUpperCase();
+    if (val !== captchaCode) {
+      authError(errorId, '核验码不正确，请重新输入。');
+      drawCaptcha($('#captchaCanvas'));
+      input.value = '';
+      return false;
+    }
+    return true;
+  }
+
+  function loading(btn, on, label) {
+    if (on) {
+      btn.dataset.label = btn.dataset.label || btn.textContent;
+      btn.disabled = true;
+      btn.textContent = label || '核验中...';
+    } else {
+      btn.disabled = false;
+      if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    }
+  }
+
+  function afterLogin(user, isNew) {
+    var box = $('#view-success');
+    $('#okName').textContent = user.name || user.id;
+    $('#okId').textContent = user.id;
+    $('#okLevel').textContent = 'Lv.' + (user.level || 1);
+    var token = Auth.token() || '';
+    $('#okToken').textContent = token ? (token.length > 18 ? token.slice(0, 8) + '…' + token.slice(-6) : token) : '—';
+    $('#okNote').textContent = isNew
+      ? '登记完成，你的档案已建立。接入业务系统后在此跳转（设置 AUTH_CONFIG.redirectUrl）。'
+      : '登录成功。接入业务系统后在此跳转（设置 AUTH_CONFIG.redirectUrl），或调用 PSYCHE_LOGIN.onSuccess 回调。';
+    view('success');
+    showToast(isNew ? '登记完成。你的档案已建立。' : '欢迎回来，' + (user.name || user.id));
+    if (AUTH_CONFIG.redirectUrl) {
+      setTimeout(function () { window.location.href = AUTH_CONFIG.redirectUrl; }, 700);
+    }
+    try { if (typeof window.PSYCHE_LOGIN.onSuccess === 'function') window.PSYCHE_LOGIN.onSuccess(user); } catch (e) {}
+  }
+
+  function doLogin(e) {
+    e.preventDefault();
+    var id = $('#loginId').value.trim();
+    var pwd = $('#loginPwd').value;
+    var remember = $('#loginRemember').checked;
+    if (!id) { authError('loginError', '请输入观测员编号。'); return; }
+    if (!pwd) { authError('loginError', '请输入访问凭证。'); return; }
+    if (!checkCaptcha('loginCode', 'loginError')) return;
+    authError('loginError', '');
+    var btn = $('#loginSubmit');
+    loading(btn, true);
+    Auth.login(id, pwd, remember).then(function (user) {
+      loading(btn, false);
+      afterLogin(user, false);
+    }).catch(function (err) {
+      loading(btn, false);
+      if (err && err.code === 'locked') { authError('loginError', '访问已临时锁定，请 ' + (err.seconds || 30) + ' 秒后再试。'); return; }
+      if (err && err.code === 'bad_credentials') {
+        var n = err.attempts || 1;
+        authError('loginError', '编号或凭证不正确。这是第 ' + n + ' 次失败，已记录。');
+        if (n >= 3) showWhisper('第 ' + n + ' 次失败已写入观测日志。');
+        drawCaptcha($('#captchaCanvas'));
+        return;
+      }
+      authError('loginError', (err && err.message) || '核验失败，请稍后重试。');
+      drawCaptcha($('#captchaCanvas'));
+    });
+  }
+
+  function doRegister(e) {
+    e.preventDefault();
+    var id = $('#regId').value.trim();
+    var name = $('#regName').value.trim();
+    var pwd = $('#regPwd').value;
+    var pwd2 = $('#regPwd2').value;
+    var agree = $('#regAgree').checked;
+    if (!/^[A-Za-z0-9_\-]{3,16}$/.test(id)) { authError('registerError', '编号需为 3–16 位字母、数字、- 或 _。'); return; }
+    if (name.length < 2) { authError('registerError', '显示名至少 2 个字。'); return; }
+    if (pwd.length < 6) { authError('registerError', '凭证至少 6 位。'); return; }
+    if (pwd !== pwd2) { authError('registerError', '两次输入的凭证不一致。'); return; }
+    if (!agree) { authError('registerError', '请先勾选同意《观测员守则》。'); return; }
+    if (!checkCaptcha('regCode', 'registerError')) return;
+    authError('registerError', '');
+    var btn = $('#registerSubmit');
+    loading(btn, true, '登记中...');
+    Auth.register({ id: id, name: name, password: pwd }).then(function (user) {
+      loading(btn, false);
+      afterLogin(user, true);
+    }).catch(function (err) {
+      loading(btn, false);
+      var map = {
+        exists: '该编号已被登记。如果你就是本人，请直接登录。',
+        bad_id: '编号格式不正确。',
+        bad_name: '显示名长度需为 2–16 字。',
+        bad_password: '凭证长度需为 6–20 位。'
+      };
+      authError('registerError', (err && map[err.code]) || (err && err.message) || '登记失败，请稍后重试。');
+      drawCaptcha($('#captchaCanvas2'));
+    });
+  }
+
+  function doForgot(e) {
+    e.preventDefault();
+    var id = $('#forgotId').value.trim();
+    if (!id) { authError('forgotError', '请输入需要找回的观测员编号。'); return; }
+    var btn = $('#forgotSubmit');
+    loading(btn, true, '提交中...');
+    setTimeout(function () {
+      loading(btn, false);
+      authError('forgotError', '');
+      var body = $('#view-forgot');
+      body.insertAdjacentHTML('beforeend',
+        '<div class="auth-hint" style="border-style:solid;border-color:rgba(70,224,122,.3)">' +
+        '申请已提交：<b>' + id.replace(/[<>&]/g, '') + '</b><br>值班主管将在 24 小时内核准。演示模式不会真的发送重置凭证。</div>');
+    }, 900);
+  }
+
+  /* ---------- 初始化 ---------- */
+  function init() {
+    $('#accountCount').textContent = Auth.count() + ' 人';
+    refreshCommunityCount();
+    $('#syncMode').textContent = AUTH_CONFIG.mode === 'api' ? '云端同步' : '本地缓存';
+
+    drawCaptcha($('#captchaCanvas'));
+    drawCaptcha($('#captchaCanvas2')); // 注册页核验码（切页后再刷新）
+    $('#captchaCanvas').addEventListener('click', function () { drawCaptcha($('#captchaCanvas')); });
+    $('#captchaCanvas2').addEventListener('click', function () { drawCaptcha($('#captchaCanvas2')); });
+
+    $$('[data-goto]').forEach(function (el) {
+      el.addEventListener('click', function (e) {
+        e.preventDefault();
+        var target = el.getAttribute('data-goto');
+        if (target === 'register') drawCaptcha($('#captchaCanvas2'));
+        if (target === 'login') drawCaptcha($('#captchaCanvas'));
+        view(target);
+      });
+    });
+
+    $$('[data-toggle-pass]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var input = $('#' + btn.getAttribute('data-toggle-pass'));
+        var isPwd = input.type === 'password';
+        input.type = isPwd ? 'text' : 'password';
+        btn.style.color = isPwd ? 'var(--green)' : '';
+      });
+    });
+
+    $('#loginForm').addEventListener('submit', doLogin);
+    $('#registerForm').addEventListener('submit', doRegister);
+    $('#forgotForm').addEventListener('submit', doForgot);
+
+    if ($('#fillDemo')) {
+      $('#fillDemo').addEventListener('click', function () {
+        $('#loginId').value = AUTH_CONFIG.demo.id;
+        $('#loginPwd').value = AUTH_CONFIG.demo.password;
+        showToast('已填入演示凭证。');
+      });
+    }
+
+    $('#okEnter').addEventListener('click', function () {
+      if (AUTH_CONFIG.redirectUrl) { window.location.href = AUTH_CONFIG.redirectUrl; return; }
+      showToast('这里将跳转到你的业务系统（设置 redirectUrl）。');
+    });
+    $('#okLogout').addEventListener('click', function (e) {
+      e.preventDefault();
+      Auth.logout();
+      view('login');
+      drawCaptcha($('#captchaCanvas'));
+      showToast('会话已终止。观测记录保留。');
+    });
+
+    // 输入时清掉错误提示
+    ['loginId', 'loginPwd', 'loginCode'].forEach(function (id) {
+      var el = $('#' + id);
+      if (el) el.addEventListener('input', function () { authError('loginError', ''); });
+    });
+
+    // 若已有会话，直接展示已登录状态
+    var existing = Auth.current();
+    if (existing) {
+      $('#okName').textContent = existing.name || existing.id;
+      $('#okId').textContent = existing.id;
+      $('#okLevel').textContent = 'Lv.' + (existing.level || 1);
+      var t = Auth.token() || '';
+      $('#okToken').textContent = t ? (t.length > 18 ? t.slice(0, 8) + '…' + t.slice(-6) : t) : '—';
+      view('success');
+    }
+
+    restoreSession().then(function (user) {
+      if (!user) { view('login'); drawCaptcha($('#captchaCanvas')); }
+    });
+
+    // 左栏引语轮换
+    var quotes = [
+      '你以为是他们在生病，其实是世界在生病。',
+      '病历写下你名字的那一刻，你就已经是患者了。',
+      '不要相信镜子里那个比你慢半拍的人。',
+      '我们记录症状，是为了证明自己还清醒。'
+    ];
+    var qi = 0;
+    setInterval(function () {
+      qi = (qi + 1) % quotes.length;
+      $('#quoteLine').textContent = quotes[qi];
+    }, 8000);
+  }
+
+  // 对外暴露：便于业务页调用登录态 / 注册回调
+  window.PSYCHE_LOGIN = {
+    auth: Auth,
+    config: AUTH_CONFIG,
+    onSuccess: null,
+    logout: function () { Auth.logout(); },
+    current: function () { return Auth.current(); }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+</body>
+</html>
