@@ -47,7 +47,7 @@
   <p class="sub">PSYCHE-07 · SUPABASE / CHAT / SESSION CHECK</p>
 
   <p class="hint">
-    这是给开发/运维用的只读自检页。点「运行自检」后会检查：数据库能不能连、聊天表在不在、权限对不对、有没有云端登录会话。<br>
+    这是给开发/运维用的只读自检页。点「运行自检」后会检查：数据库能不能连、公共聊天表 / 私信表在不在、权限对不对、有没有云端登录会话。<br>
     <b>不会写入任何消息</b>（唯一一次写入探测会在权限正确时被服务端拒绝）。
   </p>
 
@@ -130,6 +130,14 @@
         }
         if (r.status === 404) return { state: 'fail', detail: 'HTTP 404：表不存在，请先跑 supabase/chat.sql' };
         return { state: 'fail', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
+      });
+    } },
+    { id: 'dm', name: '私信表 direct_messages', run: function () {
+      return req('/rest/v1/direct_messages?select=id&limit=1').then(function (r) {
+        if (r.status === 200) return { state: 'pass', detail: 'HTTP 200，表存在（访客看不到他人私信，属正常）' };
+        if (r.status === 404) return { state: 'fail', detail: 'HTTP 404：表不存在，请跑 supabase/direct-messages.sql' };
+        if (r.status === 401 || r.status === 403) return { state: 'pass', detail: 'HTTP ' + r.status + '，表存在且权限收紧' };
+        return { state: 'warn', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 100) };
       });
     } },
     { id: 'profiles', name: '用户资料表 profiles 可读', run: function () {

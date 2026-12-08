@@ -52,10 +52,7 @@
 
   function cloudAllowed() {
     if (CONFIG.mode === 'local') return false;
-    if (!CONFIG.supabaseUrl || !CONFIG.supabaseKey) return false;
-    var s = readCloudSession();
-    if (CONFIG.mode === 'cloud') return true;
-    return !!(s && s.token);
+    return !!(CONFIG.supabaseUrl && CONFIG.supabaseKey);
   }
 
   function cloudHeaders() {
@@ -132,6 +129,37 @@
     return msg;
   }
 
+  /* ---------- 私聊（direct_messages） ---------- */
+  var uidCache = null;
+
+  function myUid() {
+    if (uidCache) return Promise.resolve(uidCache);
+    var s = readCloudSession();
+    if (s && s.user && s.user.uid) { uidCache = s.user.uid; return Promise.resolve(uidCache); }
+    if (!s || !s.token) return Promise.reject({ code: 'login_required' });
+    return fetch(CONFIG.supabaseUrl.replace(/\/$/, '') + '/auth/v1/user', {
+      headers: { apikey: CONFIG.supabaseKey, Authorization: 'Bearer ' + s.token }
+    }).then(function (res) {
+      if (!res.ok) throw { code: 'login_required' };
+      return res.json();
+    }).then(function (u) {
+      uidCache = u.id;
+      return uidCache;
+    }).catch(function () { throw { code: 'login_required' }; });
+  }
+
+  function normalizeDM(row, me) {
+    return {
+      id: 'dm-' + row.id,
+      kind: 'msg',
+      author: row.sender_id === me ? '我' : (row.sender_name || '对方'),
+      level: 1,
+      text: row.content,
+      at: row.created_at,
+      own: row.sender_id === me
+    };
+  }
+
   /* ---------- 对外接口 ---------- */
   var effectiveMode = cloudAllowed() ? 'cloud' : 'local';
   var pollTimer = null;
@@ -168,6 +196,8 @@
       if (!content) return Promise.reject({ code: 'empty' });
 
       if (effectiveMode === 'cloud') {
+        var sess = readCloudSession();
+        if (!sess || !sess.token) return Promise.reject({ code: 'login_required' });
         return api('/rest/v1/' + CONFIG.table, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
@@ -190,6 +220,54 @@
       };
       pushLocal(msg);
       return Promise.resolve({ mode: 'local', message: msg });
+    },
+
+    canPost: function () {
+      var s = readCloudSession();
+      return !!(s && s.token);
+    },
+
+    members: function () {
+      return api('/rest/v1/profiles?select=id,username,minecraft_name&order=username.asc&limit=100')
+        .then(function (rows) {
+          return (rows || []).map(function (r) {
+            return { id: r.id, name: r.minecraft_name || r.username || '未知观测员', username: r.username || '' };
+          });
+        });
+    },
+
+    loadDM: function (otherId) {
+      return myUid().then(function (me) {
+        var q = '/rest/v1/direct_messages?select=*&or=(and(sender_id.eq.' + me + ',recipient_id.eq.' + otherId + '),and(sender_id.eq.' + otherId + ',recipient_id.eq.' + me + '))&order=created_at.asc&limit=300';
+        return api(q).then(function (rows) {
+          return { mode: 'cloud', messages: (rows || []).map(function (r) { return normalizeDM(r, me); }) };
+        });
+      }).catch(function (err) {
+        if (err && (err.code === 'login_required' || err.status === 401 || err.status === 403)) {
+          throw { code: 'login_required' };
+        }
+        throw { code: 'dm_table_missing' };
+      });
+    },
+
+    sendDM: function (otherId, text) {
+      var content = String(text || '').trim().slice(0, 500);
+      if (!content) return Promise.reject({ code: 'empty' });
+      var me = identity();
+      return myUid().then(function (uid) {
+        return api('/rest/v1/direct_messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+          body: { sender_id: uid, recipient_id: otherId, sender_name: me.name, content: content }
+        }).then(function (rows) {
+          return { mode: 'cloud', message: normalizeDM(rows && rows[0] || { id: Date.now(), sender_id: uid, sender_name: me.name, content: content, created_at: Date.now() }, uid) };
+        });
+      }).catch(function (err) {
+        if (err && (err.code === 'login_required' || err.status === 401 || err.status === 403)) {
+          throw { code: 'login_required' };
+        }
+        throw { code: 'dm_table_missing', message: '私信表尚未创建，请先运行 supabase/direct-messages.sql' };
+      });
     },
 
     pushLocal: pushLocal,

@@ -1,4 +1,4 @@
-﻿﻿﻿/* ============================================================
+﻿﻿﻿﻿﻿﻿/* ============================================================
    异常精神状态研究总局 · 前端逻辑
    纯静态，无依赖，file:// 直接打开可用。
    ============================================================ */
@@ -20,7 +20,7 @@
     { path: '/spectrum', label: '症状图谱', glyph: '◉' },
     { path: '/logs', label: '观测日志', glyph: '≋' },
     { path: '/self-test', label: '症状自测', glyph: '✚' },
-    { path: '/chat', label: '内网通讯', glyph: '✉' },
+    { path: '/chat', label: '通讯频道', glyph: '✉' },
     { path: '/about', label: '研究须知', glyph: '⚑' }
   ];
 
@@ -35,8 +35,116 @@
     audioOn: false,
     entered: false,
     chatUnsub: null,
-    chatTimer: null
+    chatTimer: null,
+    chatPoll: null
   };
+
+  /* ---------- 等级 / 管理员 ---------- */
+  /* 只保存密钥的 SHA-256 哈希，源码里不存在明文密钥 */
+  const ADMIN_KEY_HASHES = [
+    '449cf1cc110c9de3a471fde75cc414de0ad3bd8688de1cec4b69e4b915632f90',
+    '9b0376a2d9ae584685d72a96446ea901fd89fb63e2738ace03d0844fa5cf1ddd'
+  ];
+  const ADMIN_STORE = 'psyche.admin.v1';
+
+  /* 纯 JS SHA-256：不依赖 crypto.subtle，因此在纯 http 下同样可用 */
+  function sha256Hex(str) {
+    function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+    const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+               0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+               0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+               0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+               0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+               0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+               0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+               0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const bytes = [];
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) { bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63)); }
+      else if (c < 0xd800 || c >= 0xe000) { bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)); }
+      else {
+        i++;
+        const c2 = str.charCodeAt(i);
+        const cp = 0x10000 + ((c & 0x3ff) << 10) + (c2 & 0x3ff);
+        bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+      }
+    }
+    const len = bytes.length;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    const hi = Math.floor(len / 536870912), lo = (len * 8) >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255,
+               (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    const w = new Array(64);
+    for (let off = 0; off < bytes.length; off += 64) {
+      for (let t = 0; t < 16; t++) {
+        w[t] = (bytes[off + t * 4] << 24) | (bytes[off + t * 4 + 1] << 16) | (bytes[off + t * 4 + 2] << 8) | bytes[off + t * 4 + 3];
+      }
+      for (let t = 16; t < 64; t++) {
+        const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3);
+        const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let t = 0; t < 64; t++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[t] + w[t]) | 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+
+  function checkAdminKey(input) {
+    const v = String(input || '').trim();
+    if (!v) return false;
+    try { return ADMIN_KEY_HASHES.indexOf(sha256Hex(v)) !== -1; } catch (e) { return false; }
+  }
+
+  function adminUnlocked() {
+    try { return localStorage.getItem(ADMIN_STORE) === '1'; } catch (e) { return false; }
+  }
+  function isAdmin() {
+    if (adminUnlocked()) return true;
+    try {
+      const u = window.Auth && Auth.current();
+      return !!(u && (u.role === 'admin' || u.isAdmin));
+    } catch (e) { return false; }
+  }
+  function clampLevel(v) {
+    const n = Number(v) || 1;
+    return Math.max(1, Math.min(100, Math.round(n)));
+  }
+  function userLevel() {
+    if (isAdmin()) return 100;
+    try {
+      const u = window.Auth && Auth.current();
+      return clampLevel(u && u.level);
+    } catch (e) { return 1; }
+  }
+  function userLevelColor(lv) {
+    const n = clampLevel(lv);
+    if (n >= 80) return 'red';
+    if (n >= 60) return 'orange';
+    if (n >= 40) return 'amber';
+    if (n >= 20) return 'mint';
+    return 'dim';
+  }
+  function requiredLevel(c) {
+    return clampLevel((Number(c.level) || 1) * 20);
+  }
+  function canReadSealed(c) {
+    return isAdmin() || userLevel() >= requiredLevel(c);
+  }
 
   /* ---------- 品牌徽章 ---------- */
   function emblem(size) {
@@ -147,7 +255,8 @@
           <p>听到推车声时不要睁眼。<br>如本页出现第 8 条记录，请刷新。</p>
         </div>
         <div class="side-foot">
-          ${SITE.en}<br>${SITE.version} · ${SITE.build}<br>本站为虚构创作
+          ${SITE.en}<br>${SITE.version} · ${SITE.build}<br>
+          <a href="#/admin" style="color:var(--dimmer);text-decoration:underline">管理员核验</a> · 本站为虚构创作
         </div>
       </aside>
       <nav class="mobile-nav" id="mobileNav">
@@ -193,11 +302,11 @@
     }
     chip.style.display = 'inline-flex';
     $('.uname', chip).textContent = String(user.name || user.id).replace('值班员 ', '');
-    $('.lvl', chip).textContent = 'Lv.' + (user.level || 1);
+    $('.lvl', chip).textContent = 'Lv.' + userLevel();
     menu.innerHTML = `
       <div class="who">
         <b>${esc(user.name || user.id)}</b>
-        <span>${esc(user.id)} · 权限 Lv.${user.level || 1}</span>
+        <span>${esc(user.id)} · 权限 Lv.${userLevel()}${isAdmin() ? ' · 管理员' : ''}</span>
       </div>
       <button type="button" data-action="about">研究须知</button>
       <button type="button" data-action="logout" class="danger">退出登录</button>`;
@@ -686,7 +795,8 @@
       return;
     }
 
-    if (window.Auth && !Auth.current()) {
+    /* 公共频道允许访客只读；其他页面仍需要登录 */
+    if (raw !== '/chat' && window.Auth && !Auth.current()) {
       try { sessionStorage.setItem('psyche.next', raw); } catch (e) {}
       location.replace('#/login');
       renderAuth('login');
@@ -707,6 +817,7 @@
     clearLogTimer();
     if (state.chatUnsub) { state.chatUnsub(); state.chatUnsub = null; }
     if (state.chatTimer) { clearTimeout(state.chatTimer); state.chatTimer = null; }
+    if (state.chatPoll) { clearInterval(state.chatPoll); state.chatPoll = null; }
     box.innerHTML = view.html();
     box.scrollTop = 0;
     $('#main').scrollTop = 0;
@@ -1059,26 +1170,87 @@
       html() {
         return `
           <div class="page-head">
-            <h2><span class="bracket">[</span> 内网通讯 <span class="bracket">]</span></h2>
-            <p>INTERNAL CHANNEL · B-SECTOR · 通讯内容自动归档</p>
+            <h2><span class="bracket">[</span> 通讯频道 <span class="bracket">]</span></h2>
+            <p>PUBLIC CHANNEL &amp; PRIVATE MESSAGES · 云端实时同步</p>
           </div>
-          <div class="chat-wrap panel">
-            <div class="chat-head">
-              <div class="chat-title"><span class="led"></span>#B 区值班频道</div>
-              <div class="chat-meta">
-                <span id="chatMode" class="tag dim">本地频道</span>
-                <span id="chatCount" class="panel-sub">8 在线</span>
+          <div class="comms">
+            <aside class="comms-side panel">
+              <div class="comms-label">频道 / CHANNEL</div>
+              <button class="comms-channel active" id="chanPublic" type="button"><span class="led"></span># 公共频道</button>
+              <div class="comms-label" style="margin-top:16px">成员 / MEMBERS · <span id="memberCount">—</span></div>
+              <div class="member-list" id="memberList"><div class="member-empty">读取成员中…</div></div>
+            </aside>
+            <section class="comms-main panel">
+              <div class="chat-head">
+                <div class="chat-title" id="chatTitle"><span class="led"></span># 公共频道</div>
+                <div class="chat-meta">
+                  <span id="chatMode" class="tag dim">连接中…</span>
+                  <span id="chatCount" class="panel-sub"></span>
+                </div>
               </div>
-            </div>
-            <div class="chat-feed" id="chatFeed"></div>
-            <form class="chat-form" id="chatForm">
-              <input class="input" id="chatText" placeholder="输入通讯内容（仅限值班人员）…" maxlength="300" autocomplete="off" aria-label="通讯内容">
-              <button class="btn primary" type="submit" id="chatSend">发送</button>
-            </form>
+              <div class="chat-feed" id="chatFeed"></div>
+              <form class="chat-form" id="chatForm">
+                <input class="input" id="chatText" placeholder="输入消息…" maxlength="300" autocomplete="off" aria-label="消息内容">
+                <button class="btn primary" type="submit" id="chatSend">发送</button>
+              </form>
+            </section>
           </div>`;
       },
       mount(root) {
         initChat(root);
+      }
+    },
+    /* ---------- 视图：管理员核验 ---------- */
+    '/admin': {
+      html() {
+        const on = isAdmin();
+        return `
+          <div class="page-head">
+            <h2><span class="bracket">[</span> 管理员核验 <span class="bracket">]</span></h2>
+            <p>ADMINISTRATOR OVERRIDE · API KEY REQUIRED</p>
+          </div>
+          <div class="panel admin-panel">
+            <p class="admin-note">仅限授权管理员。输入 API KEY 后，等级限制、封存附录与档案密级将全部解除。解锁状态只保存在本浏览器。</p>
+            <div class="admin-status ${on ? 'on' : ''}"><span class="led"></span>${on ? '管理员模式已启用 · 全部限制解除' : '当前为普通观测员'}</div>
+            <form id="adminForm" class="admin-form">
+              <input class="input" id="adminKey" placeholder="输入管理员 API KEY" autocomplete="off" spellcheck="false">
+              <button class="btn primary" type="submit">核验</button>
+            </form>
+            <p class="form-error" id="adminError" role="alert"></p>
+            ${on ? '<button class="btn ghost small" type="button" id="adminExit">退出管理员模式</button>' : ''}
+            <div class="admin-hint">账号等级来自数据库 <code>profiles.level</code>（1–100）。管理员模式可以越过等级与密级，但登录身份必须有效。</div>
+          </div>`;
+      },
+      mount(root) {
+        const form = $('#adminForm');
+        if (form) {
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const key = (($('#adminKey') || {}).value || '').trim();
+            const err = $('#adminError');
+            const btn = form.querySelector('button[type="submit"], button');
+            if (err) err.textContent = '';
+            if (!checkAdminKey(key)) {
+              if (err) err.textContent = 'API KEY 无效。本次尝试已记录。';
+              if (btn) btn.disabled = false;
+              return;
+            }
+            try { localStorage.setItem(ADMIN_STORE, '1'); } catch (e) {}
+            if (btn) btn.disabled = false;
+            updateUserChip();
+            toast('管理员模式已启用 · 全部限制解除', true);
+            location.hash = '#/overview';
+          });
+        }
+        const exit = $('#adminExit');
+        if (exit) {
+          exit.addEventListener('click', () => {
+            try { localStorage.removeItem(ADMIN_STORE); } catch (e) {}
+            updateUserChip();
+            toast('已退出管理员模式。');
+            location.hash = '#/overview';
+          });
+        }
       }
     },
     /* ---------- 视图：研究须知 ---------- */
@@ -1305,11 +1477,12 @@
     if (m.kind === 'system') {
       return `<div class="chat-system"><span>${esc(m.text)}</span></div>`;
     }
+    const own = !!m.own;
     const initial = String(m.author || '?').slice(0, 2);
     const lv = Number(m.level) || 1;
-    const lvColor = levelMeta(lv).color;
+    const lvColor = userLevelColor(lv);
     return `
-      <div class="chat-row">
+      <div class="chat-row${own ? ' own' : ''}">
         <div class="chat-ava lv${lv}">${esc(initial)}</div>
         <div class="chat-body">
           <div class="chat-line">
@@ -1326,75 +1499,143 @@
     const feed = $('#chatFeed');
     const form = $('#chatForm');
     const input = $('#chatText');
+    const sendBtn = $('#chatSend');
     const modeEl = $('#chatMode');
     const countEl = $('#chatCount');
+    const titleEl = $('#chatTitle');
+    const memberList = $('#memberList');
+    const memberCount = $('#memberCount');
     if (!feed || !form || !input || !window.PsycheChat) return;
 
     const chat = PsycheChat;
+    const canPost = () => { try { return !!chat.canPost(); } catch (e) { return false; } };
+    let target = { type: 'public', name: '公共频道' };
+    let dmUser = null;
     let messages = [];
 
     const render = (scroll) => {
-      feed.innerHTML = messages.map(chatMessageHtml).join('');
+      feed.innerHTML = messages.length
+        ? messages.map(chatMessageHtml).join('')
+        : '<div class="chat-empty">还没有消息。登录后发第一条。</div>';
       if (scroll !== false) feed.scrollTop = feed.scrollHeight;
+      if (countEl) countEl.textContent = messages.length + ' 条';
     };
+
     const setMode = (mode) => {
       if (!modeEl) return;
-      modeEl.textContent = mode === 'cloud' ? '云端频道' : '本地频道';
-      modeEl.className = 'tag ' + (mode === 'cloud' ? 'mint' : 'dim');
-    };
-    const merge = (list) => {
-      const map = {};
-      messages.concat(list || []).forEach((m) => { map[m.id] = m; });
-      messages = Object.keys(map).map((k) => map[k])
-        .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
-      render();
+      const cloud = mode === 'cloud';
+      modeEl.textContent = cloud ? '实时 · 云端' : '离线缓存';
+      modeEl.className = 'tag ' + (cloud ? 'mint' : 'dim');
     };
 
-    chat.load().then((res) => {
-      messages = res.messages || [];
-      setMode(res.mode);
+    const updateComposer = () => {
+      const ok = canPost();
+      input.disabled = !ok;
+      sendBtn.disabled = !ok;
+      input.placeholder = ok
+        ? (target.type === 'dm' ? ('私信 ' + target.name + '…') : '输入消息，所有在线用户可见…')
+        : '登录后可参与对话（先打开 login.html 登录）';
+      form.classList.toggle('locked', !ok);
+    };
+
+    const openPublic = () => {
+      target = { type: 'public', name: '公共频道' };
+      dmUser = null;
+      if (titleEl) titleEl.innerHTML = '<span class="led"></span># 公共频道';
+      const chan = $('#chanPublic');
+      if (chan) chan.classList.add('active');
+      $$('.member-btn').forEach((b) => b.classList.remove('active'));
+      updateComposer();
+      chat.load().then((res) => { messages = res.messages || []; setMode(res.mode); render(); });
+    };
+
+    const openDM = (user) => {
+      if (!canPost()) { toast('登录后才能和用户私聊。请先到 login.html 登录。', true); return; }
+      dmUser = user;
+      target = { type: 'dm', name: user.name };
+      if (titleEl) titleEl.textContent = '私信 · ' + user.name;
+      const chan = $('#chanPublic');
+      if (chan) chan.classList.remove('active');
+      $$('.member-btn').forEach((b) => b.classList.toggle('active', b.dataset.uid === user.id));
+      updateComposer();
+      messages = [];
       render();
-      if (countEl) countEl.textContent = (7 + Math.floor(Math.random() * 3)) + ' 在线';
+      chat.loadDM(user.id).then((res) => {
+        setMode(res.mode);
+        messages = res.messages || [];
+        render();
+      }).catch((err) => {
+        if (err && err.code === 'dm_table_missing') {
+          feed.innerHTML = '<div class="chat-empty">私信表尚未创建。请管理员运行 supabase/direct-messages.sql。</div>';
+          toast('私信表不存在，请先运行 direct-messages.sql', true);
+        } else if (err && err.code === 'login_required') {
+          toast('登录状态已失效，请重新登录。', true);
+        } else {
+          toast('私信加载失败，请稍后重试。', true);
+        }
+      });
+    };
+
+    // 成员列表
+    chat.members().then((list) => {
+      const me = chat.identity();
+      const others = (list || []).filter((u) => u.name !== me.name && u.username !== me.id);
+      if (memberCount) memberCount.textContent = others.length + ' 人';
+      if (!others.length) {
+        memberList.innerHTML = '<div class="member-empty">暂无其他成员</div>';
+        return;
+      }
+      memberList.innerHTML = others.map((u) => `
+        <button class="member-btn" type="button" data-uid="${esc(u.id)}" data-name="${esc(u.name)}">
+          <span class="member-ava">${esc(String(u.name).slice(0, 1))}</span>
+          <span class="member-name">${esc(u.name)}</span>
+        </button>`).join('');
+      $$('.member-btn', memberList).forEach((btn) => btn.addEventListener('click', () => {
+        openDM({ id: btn.dataset.uid, name: btn.dataset.name });
+      }));
+    }).catch(() => {
+      memberList.innerHTML = '<div class="member-empty">成员列表读取失败</div>';
     });
 
-    state.chatUnsub = chat.subscribe((evt) => {
-      if (evt.type === 'sync') { messages = evt.messages || []; render(); }
-      if (evt.type === 'append') { messages.push(evt.message); render(); }
-      if (evt.type === 'reload') { messages = chat.loadLocal(); render(); }
-    });
-
+    // 发送
     form.addEventListener('submit', (e) => {
       e.preventDefault();
+      if (!canPost()) { toast('请先登录后再发言。'); return; }
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
-      chat.send(text).then((res) => {
-        setMode(res.mode);
+      const done = (res) => {
         messages.push(res.message);
+        setMode(res.mode);
         render();
-        if (res.mode === 'local' && Math.random() < 0.6) {
-          const reply = CHAT_REPLIES[Math.floor(Math.random() * CHAT_REPLIES.length)];
-          state.chatTimer = setTimeout(() => {
-            if (!document.getElementById('chatFeed')) return;
-            const replyMsg = {
-              id: 'npc-' + Date.now(),
-              kind: 'msg',
-              author: reply.author,
-              level: reply.level,
-              text: reply.text,
-              at: Date.now()
-            };
-            chat.pushLocal(replyMsg);
-            messages.push(replyMsg);
-            render();
-            if (Math.random() < 0.35) showWhisper('频道里有人正在输入…');
-          }, 1600 + Math.random() * 2200);
-        }
-      }).catch((err) => {
-        setMode('local');
-        toast((err && err.message) || '发送失败，已切换本地频道。', true);
-      });
+      };
+      const fail = (err) => {
+        if (err && err.code === 'login_required') toast('登录已失效，请重新登录。', true);
+        else if (err && err.code === 'dm_table_missing') toast('私信表未创建，请联系管理员。', true);
+        else toast('发送失败，请稍后重试。', true);
+      };
+      if (target.type === 'dm' && dmUser) chat.sendDM(dmUser.id, text).then(done).catch(fail);
+      else chat.send(text).then(done).catch(fail);
     });
+
+    // 公共频道订阅（本地模式跨标签同步）
+    state.chatUnsub = chat.subscribe((evt) => {
+      if (target.type !== 'public') return;
+      if (evt.type === 'sync') { messages = evt.messages || []; render(); }
+      if (evt.type === 'append') { messages.push(evt.message); render(); }
+    });
+
+    // 每 5 秒刷新当前会话
+    state.chatPoll = setInterval(() => {
+      if (target.type === 'dm' && dmUser) {
+        chat.loadDM(dmUser.id).then((res) => { messages = res.messages || []; render(false); }).catch(() => {});
+      } else {
+        chat.load().then((res) => { messages = res.messages || []; render(false); }).catch(() => {});
+      }
+    }, 5000);
+
+    openPublic();
+    updateComposer();
   }
 
   /* ---------- 档案详情模态 ---------- */
@@ -1445,15 +1686,20 @@
           </div>
           ${c.redacted ? `
           <div class="rec-section">
-            <div class="rec-title">附录 / APPENDIX</div>
-            <div class="redacted">本段落已依据《观测伦理条例》第七条封存，需 Lv.5 及以上权限查阅。</div>
+            <div class="rec-title">封存附录 / SEALED APPENDIX</div>
+            ${canReadSealed(c) ? `
+              <div class="sealed-content">
+                ${(CASE_SEALED[c.code] || []).map((p) => `<p>${esc(p)}</p>`).join('')}
+              </div>
+              <p class="sealed-tag">已解除封存 · 需 Lv.${requiredLevel(c)}${isAdmin() ? ' · 管理员权限' : ''}</p>` : `
+              <div class="redacted">本段落已依据《观测伦理条例》第七条封存，需 Lv.${requiredLevel(c)} 及以上权限查阅。<br>当前权限：Lv.${userLevel()}${isAdmin() ? '（管理员）' : ''}</div>`}
           </div>` : ''}
         </div>
         <div class="modal-foot">
           <span class="hint">ESC 关闭 · 本档案阅读计入观测记录</span>
           <div style="display:flex;gap:8px">
             <button class="btn ghost tiny" data-close="1">关闭</button>
-            <button class="btn tiny" id="requestFullAccess" title="需要 Lv.5 权限">申请调阅全文</button>
+            <button class="btn tiny" id="requestFullAccess" title="需要更高权限">申请调阅全文</button>
           </div>
         </div>
       </div>`;

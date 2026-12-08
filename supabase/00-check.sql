@@ -25,3 +25,8 @@ order by ordinal_position;
 select policyname, cmd, roles
 from pg_policies
 where schemaname = 'public' and tablename = 'messages';
+
+-- F. 账号与等级（检查管理员是否生效）
+select username, minecraft_name, role, level
+from public.profiles
+order by level desc;

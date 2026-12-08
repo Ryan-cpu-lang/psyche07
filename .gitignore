@@ -3,3 +3,10 @@ login.local-backup.html
 Thumbs.db
 _diag_*.html
 _diag_*.js
+
+# 本地密钥与说明，绝不进公网仓库
+管理员密钥-勿外传.txt
+*密钥*.txt
+*.secret
+.env
+.env.*
