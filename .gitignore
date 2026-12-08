@@ -1,3 +1,5 @@
 login.local-backup.html
 .DS_Store
 Thumbs.db
+_diag_*.html
+_diag_*.js

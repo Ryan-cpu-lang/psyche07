@@ -1,4 +1,4 @@
-﻿/* ============================================================
+﻿﻿/* ============================================================
    异常精神状态研究总局 · 前端逻辑
    纯静态，无依赖，file:// 直接打开可用。
    ============================================================ */
@@ -19,6 +19,8 @@
     { path: '/cases', label: '病例档案', glyph: '▤' },
     { path: '/spectrum', label: '症状图谱', glyph: '◉' },
     { path: '/logs', label: '观测日志', glyph: '≋' },
+    { path: '/self-test', label: '症状自测', glyph: '✚' },
+    { path: '/chat', label: '内网通讯', glyph: '✉' },
     { path: '/about', label: '研究须知', glyph: '⚑' }
   ];
 
@@ -31,7 +33,9 @@
     logTimer: null,
     audio: null,
     audioOn: false,
-    entered: false
+    entered: false,
+    chatUnsub: null,
+    chatTimer: null
   };
 
   /* ---------- 品牌徽章 ---------- */
@@ -696,6 +700,8 @@
     const box = $('#view');
     if (!box) return;
     clearLogTimer();
+    if (state.chatUnsub) { state.chatUnsub(); state.chatUnsub = null; }
+    if (state.chatTimer) { clearTimeout(state.chatTimer); state.chatTimer = null; }
     box.innerHTML = view.html();
     box.scrollTop = 0;
     $('#main').scrollTop = 0;
@@ -719,6 +725,13 @@
           <div class="page-head">
             <h2><span class="bracket">[</span> 总览态势 <span class="bracket">]</span></h2>
             <p>GLOBAL ANOMALOUS COGNITION OVERVIEW · LIVE FEED</p>
+          </div>
+          <div class="duty-strip">
+            <div class="duty-strip-info">
+              <span class="k">DUTY CHECK-IN · 值班签到</span>
+              <b id="checkinStreak">连续 0 天 · 今日未签到</b>
+            </div>
+            <button class="btn tiny" id="checkinBtn" type="button">值班签到</button>
           </div>
           <div class="stat-grid">
             ${stats.map((s) => `
@@ -798,6 +811,7 @@
           </div>`;
       },
       mount(root) {
+        initCheckin(root);
         $$('[data-count]', root).forEach((el) => {
           const to = Number(el.dataset.count);
           if (!to) return;
@@ -1013,6 +1027,55 @@
       }
     },
 
+
+    /* ---------- 视图：症状自测 ---------- */
+    '/self-test': {
+      html() {
+        return `
+          <div class="page-head">
+            <h2><span class="bracket">[</span> 症状自测 <span class="bracket">]</span></h2>
+            <p>SELF-ASSESSMENT · ${QUIZ.questions.length} ITEMS · 不构成医学诊断</p>
+          </div>
+          <div class="panel quiz-panel" id="quizPanel"></div>
+          <div class="panel quiz-side">
+            <div class="panel-head"><span class="panel-title">自测说明</span></div>
+            <p class="quiz-note">${QUIZ.disclaimer}</p>
+            <p class="quiz-note">测试结果只保存在这台设备的浏览器中，不会上传。值班期间的自测记录仅用于观察偏移趋势。</p>
+          </div>`;
+      },
+      mount(root) {
+        quizState = { step: 0, scores: [] };
+        renderQuiz(root);
+      }
+    },
+
+    /* ---------- 视图：内网通讯 ---------- */
+    '/chat': {
+      html() {
+        return `
+          <div class="page-head">
+            <h2><span class="bracket">[</span> 内网通讯 <span class="bracket">]</span></h2>
+            <p>INTERNAL CHANNEL · B-SECTOR · 通讯内容自动归档</p>
+          </div>
+          <div class="chat-wrap panel">
+            <div class="chat-head">
+              <div class="chat-title"><span class="led"></span>#B 区值班频道</div>
+              <div class="chat-meta">
+                <span id="chatMode" class="tag dim">本地频道</span>
+                <span id="chatCount" class="panel-sub">8 在线</span>
+              </div>
+            </div>
+            <div class="chat-feed" id="chatFeed"></div>
+            <form class="chat-form" id="chatForm">
+              <input class="input" id="chatText" placeholder="输入通讯内容（仅限值班人员）…" maxlength="300" autocomplete="off" aria-label="通讯内容">
+              <button class="btn primary" type="submit" id="chatSend">发送</button>
+            </form>
+          </div>`;
+      },
+      mount(root) {
+        initChat(root);
+      }
+    },
     /* ---------- 视图：研究须知 ---------- */
     '/about': {
       html() {
@@ -1108,6 +1171,227 @@
 </svg>`;
   }
 
+
+  /* ============================================================
+     互动：值班签到 / 症状自测 / 内网通讯
+     ============================================================ */
+  let quizState = { step: 0, scores: [] };
+
+  function todayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  function yesterdayKey() {
+    const d = new Date(Date.now() - 86400000);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function checkinInfo() {
+    try { return JSON.parse(localStorage.getItem('psyche.checkin.v1') || 'null'); } catch (e) { return null; }
+  }
+  function saveCheckin(info) {
+    try { localStorage.setItem('psyche.checkin.v1', JSON.stringify(info)); } catch (e) {}
+  }
+  function renderCheckin() {
+    const label = $('#checkinStreak');
+    const btn = $('#checkinBtn');
+    if (!label || !btn) return;
+    const info = checkinInfo();
+    const today = todayKey();
+    if (!info) {
+      label.textContent = '连续 0 天 · 今日未签到';
+      btn.textContent = '值班签到';
+      return;
+    }
+    const done = info.last === today;
+    label.textContent = `连续 ${info.streak} 天 · ${done ? '今日已签到' : '今日未签到'}`;
+    btn.textContent = done ? '今日已签到' : '值班签到';
+    btn.disabled = done;
+  }
+
+  function initCheckin() {
+    renderCheckin();
+    const btn = $('#checkinBtn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const info = checkinInfo();
+      const today = todayKey();
+      if (info && info.last === today) {
+        toast('今日已签到，明日再来。');
+        return;
+      }
+      const streak = info && info.last === yesterdayKey() ? (info.streak || 0) + 1 : 1;
+      saveCheckin({ last: today, streak: streak, total: ((info && info.total) || 0) + 1 });
+      renderCheckin();
+      toast(`签到成功 · 连续 ${streak} 天 · 观测积分 +${10 + streak * 2}`);
+      showWhisper('签到记录已写入值班日志。');
+    });
+  }
+
+  function renderQuiz() {
+    const panel = $('#quizPanel');
+    if (!panel) return;
+    const total = QUIZ.questions.length;
+
+    if (quizState.step < total) {
+      const q = QUIZ.questions[quizState.step];
+      panel.innerHTML = `
+        <div class="quiz-progress-head">
+          <span class="quiz-step">第 ${quizState.step + 1} / ${total} 题</span>
+          <span class="quiz-pct">${Math.round((quizState.step / total) * 100)}%</span>
+        </div>
+        <div class="bar quiz-bar"><i style="width:${(quizState.step / total) * 100}%"></i></div>
+        <p class="quiz-q">${esc(q.q)}</p>
+        <div class="quiz-opts">
+          ${q.opts.map((o, i) => `
+            <button class="quiz-opt" type="button" data-score="${o[1]}">
+              <span class="idx">${String.fromCharCode(65 + i)}</span>
+              <span class="txt">${esc(o[0])}</span>
+            </button>`).join('')}
+        </div>
+        <p class="quiz-intro">${QUIZ.intro}</p>`;
+      $$('.quiz-opt', panel).forEach((btn) => btn.addEventListener('click', () => {
+        quizState.scores.push(Number(btn.dataset.score));
+        quizState.step += 1;
+        renderQuiz();
+      }));
+      return;
+    }
+
+    const score = quizState.scores.reduce((a, b) => a + b, 0);
+    const band = QUIZ.bands.find((b) => score <= b.max) || QUIZ.bands[QUIZ.bands.length - 1];
+    const result = {
+      score: score,
+      band: band.label,
+      at: new Date().toISOString(),
+      code: 'SA-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 9000) + 1000)
+    };
+    try { localStorage.setItem('psyche.quiz.last', JSON.stringify(result)); } catch (e) {}
+
+    panel.innerHTML = `
+      <div class="quiz-result">
+        <span class="quiz-result-label">偏移值</span>
+        <div class="quiz-score ${band.color}">${score}<small>/18</small></div>
+        <div class="tag ${band.color} quiz-band">${band.label}</div>
+        <p class="quiz-result-text">${esc(band.text)}</p>
+        <p class="quiz-result-note">${esc(band.note)} · 档案编号 ${result.code}</p>
+        <div class="quiz-actions">
+          <button class="btn small" type="button" id="quizAgain">重新测试</button>
+          <button class="btn primary small" type="button" id="quizCopy">复制结果</button>
+        </div>
+        <p class="quiz-intro">${QUIZ.disclaimer}</p>
+      </div>`;
+
+    $('#quizAgain').addEventListener('click', () => {
+      quizState = { step: 0, scores: [] };
+      renderQuiz();
+    });
+    $('#quizCopy').addEventListener('click', () => {
+      const text = `【异常精神状态研究总局 · 症状自测】\n偏移值：${score}/18（${band.label}）\n档案编号：${result.code}\n${band.text}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast('结果已复制。')).catch(() => toast('复制失败，请手动选择。'));
+      } else {
+        toast('当前浏览器不支持剪贴板。');
+      }
+    });
+  }
+
+  function chatMessageHtml(m) {
+    if (m.kind === 'system') {
+      return `<div class="chat-system"><span>${esc(m.text)}</span></div>`;
+    }
+    const initial = String(m.author || '?').slice(0, 2);
+    const lv = Number(m.level) || 1;
+    const lvColor = levelMeta(lv).color;
+    return `
+      <div class="chat-row">
+        <div class="chat-ava lv${lv}">${esc(initial)}</div>
+        <div class="chat-body">
+          <div class="chat-line">
+            <b>${esc(m.author)}</b>
+            <span class="tag ${lvColor}">Lv.${lv}</span>
+            <time>${window.PsycheChat ? PsycheChat.timeText(m.at) : ''}</time>
+          </div>
+          <p>${esc(m.text)}</p>
+        </div>
+      </div>`;
+  }
+
+  function initChat() {
+    const feed = $('#chatFeed');
+    const form = $('#chatForm');
+    const input = $('#chatText');
+    const modeEl = $('#chatMode');
+    const countEl = $('#chatCount');
+    if (!feed || !form || !input || !window.PsycheChat) return;
+
+    const chat = PsycheChat;
+    let messages = [];
+
+    const render = (scroll) => {
+      feed.innerHTML = messages.map(chatMessageHtml).join('');
+      if (scroll !== false) feed.scrollTop = feed.scrollHeight;
+    };
+    const setMode = (mode) => {
+      if (!modeEl) return;
+      modeEl.textContent = mode === 'cloud' ? '云端频道' : '本地频道';
+      modeEl.className = 'tag ' + (mode === 'cloud' ? 'mint' : 'dim');
+    };
+    const merge = (list) => {
+      const map = {};
+      messages.concat(list || []).forEach((m) => { map[m.id] = m; });
+      messages = Object.keys(map).map((k) => map[k])
+        .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+      render();
+    };
+
+    chat.load().then((res) => {
+      messages = res.messages || [];
+      setMode(res.mode);
+      render();
+      if (countEl) countEl.textContent = (7 + Math.floor(Math.random() * 3)) + ' 在线';
+    });
+
+    state.chatUnsub = chat.subscribe((evt) => {
+      if (evt.type === 'sync') { messages = evt.messages || []; render(); }
+      if (evt.type === 'append') { messages.push(evt.message); render(); }
+      if (evt.type === 'reload') { messages = chat.loadLocal(); render(); }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      chat.send(text).then((res) => {
+        setMode(res.mode);
+        messages.push(res.message);
+        render();
+        if (res.mode === 'local' && Math.random() < 0.6) {
+          const reply = CHAT_REPLIES[Math.floor(Math.random() * CHAT_REPLIES.length)];
+          state.chatTimer = setTimeout(() => {
+            if (!document.getElementById('chatFeed')) return;
+            const replyMsg = {
+              id: 'npc-' + Date.now(),
+              kind: 'msg',
+              author: reply.author,
+              level: reply.level,
+              text: reply.text,
+              at: Date.now()
+            };
+            chat.pushLocal(replyMsg);
+            messages.push(replyMsg);
+            render();
+            if (Math.random() < 0.35) showWhisper('频道里有人正在输入…');
+          }, 1600 + Math.random() * 2200);
+        }
+      }).catch((err) => {
+        setMode('local');
+        toast((err && err.message) || '发送失败，已切换本地频道。', true);
+      });
+    });
+  }
+
   /* ---------- 档案详情模态 ---------- */
   function openCase(code) {
     const c = CASES.find((x) => x.code === code);
@@ -1164,12 +1448,21 @@
           <span class="hint">ESC 关闭 · 本档案阅读计入观测记录</span>
           <div style="display:flex;gap:8px">
             <button class="btn ghost tiny" data-close="1">关闭</button>
-            <button class="btn tiny" disabled title="需要 Lv.5 权限">申请调阅全文</button>
+            <button class="btn tiny" id="requestFullAccess" title="需要 Lv.5 权限">申请调阅全文</button>
           </div>
         </div>
       </div>`;
     root.classList.add('open');
     document.body.style.overflow = 'hidden';
+    const reqBtn = $('#requestFullAccess');
+    if (reqBtn) {
+      reqBtn.addEventListener('click', () => {
+        reqBtn.disabled = true;
+        reqBtn.textContent = '已驳回';
+        toast('调阅申请已提交。批复：不通过。——档案室', true);
+        showWhisper('你的申请被驳回了。');
+      });
+    }
     setTimeout(() => {
       const btn = $('.modal .icon-btn');
       if (btn) btn.focus();
