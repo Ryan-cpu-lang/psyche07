@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统自检 · PSYCHE-07</title>
+<style>
+  :root{
+    --bg:#070b08; --panel:#0d1612; --line:rgba(85,239,141,.22); --line-strong:rgba(85,239,141,.52);
+    --green:#55ef8d; --green-soft:#a7f7c4; --dim:#a9bcb0; --dimmer:#7d9184;
+    --text:#e6efe9; --red:#ff7b7b; --amber:#ffd47e;
+    --mono:"Courier New","Cascadia Mono",ui-monospace,monospace;
+    --serif:"Songti SC","SimSun",serif;
+    --sans:"MiSans","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:var(--sans);min-height:100vh;padding:28px 16px;line-height:1.6}
+  .wrap{max-width:880px;margin:0 auto}
+  h1{font-family:var(--serif);font-size:24px;letter-spacing:.1em;color:var(--green);text-shadow:0 0 12px rgba(85,239,141,.35);margin-bottom:4px}
+  .sub{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--dim);margin-bottom:20px}
+  .panel{border:1px solid var(--line);background:linear-gradient(180deg,rgba(18,30,23,.92),rgba(10,16,13,.94));padding:18px;margin-bottom:16px}
+  .row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px dashed rgba(255,255,255,.07);font-size:13px}
+  .row:last-child{border-bottom:0}
+  .row .name{flex:1;min-width:0}
+  .row .detail{font-family:var(--mono);font-size:10px;color:var(--dim);word-break:break-all}
+  .badge{font-family:var(--mono);font-size:10px;letter-spacing:.08em;padding:2px 7px;border:1px solid var(--line);color:var(--dim);flex:none}
+  .badge.pass{color:var(--green);border-color:rgba(85,239,141,.45);background:rgba(85,239,141,.08)}
+  .badge.warn{color:var(--amber);border-color:rgba(255,212,126,.4);background:rgba(255,212,126,.07)}
+  .badge.fail{color:var(--red);border-color:rgba(255,123,123,.45);background:rgba(255,123,123,.08)}
+  .badge.run{color:var(--dim)}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+  button{
+    height:38px;padding:0 18px;border:1px solid var(--line-strong);background:transparent;color:var(--green);
+    font-family:var(--sans);font-size:12px;letter-spacing:.1em;cursor:pointer;border-radius:2px
+  }
+  button.primary{background:linear-gradient(135deg,#55ef8d,#2f9e55);color:#04140a;font-weight:700;border-color:rgba(167,247,196,.6)}
+  button:disabled{opacity:.5;cursor:wait}
+  .hint{font-size:12px;color:var(--dim);margin-bottom:14px}
+  .hint b{color:var(--text)}
+  pre{font-family:var(--mono);font-size:11px;color:var(--dim);background:rgba(0,0,0,.35);border:1px solid var(--line);padding:12px;overflow:auto;max-height:260px;white-space:pre-wrap;display:none}
+  .foot{font-family:var(--mono);font-size:10px;color:var(--dimmer);letter-spacing:.06em;margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>系统自检 · DIAGNOSTICS</h1>
+  <p class="sub">PSYCHE-07 · SUPABASE / CHAT / SESSION CHECK</p>
+
+  <p class="hint">
+    这是给开发/运维用的只读自检页。点「运行自检」后会检查：数据库能不能连、聊天表在不在、权限对不对、有没有云端登录会话。<br>
+    <b>不会写入任何消息</b>（唯一一次写入探测会在权限正确时被服务端拒绝）。
+  </p>
+
+  <div class="actions">
+    <button class="primary" id="runBtn">运行自检</button>
+    <button id="copyBtn">复制报告</button>
+  </div>
+
+  <div class="panel" id="checks">
+    <div class="row"><span class="name">等待运行…</span><span class="badge run">IDLE</span></div>
+  </div>
+
+  <div class="panel">
+    <div style="font-size:12px;color:var(--dim);margin-bottom:8px">原始报告（可复制发给对方）</div>
+    <pre id="report">（运行后生成）</pre>
+  </div>
+
+  <p class="foot">提示：先在本站登录（login.html），再回到本页运行自检，才能检查「云端会话」和聊天写入权限。</p>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var CFG = {
+    url: 'https://nxncqhyxjcoyarftnorp.supabase.co',
+    key: 'sb_publishable_2DYilcVxkEzAZ1xI9yKByg_0awbx_Pp',
+    table: 'messages',
+    channel: 'b-sector'
+  };
+  var SESSION_LOCAL = 'psyche.login.session.v2';
+  var SESSION_TEMP = 'psyche.login.tmp.v2';
+
+  function $(s) { return document.querySelector(s); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); }
+
+  function readSession() {
+    try {
+      var raw = localStorage.getItem(SESSION_LOCAL) || sessionStorage.getItem(SESSION_TEMP);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+
+  function authHeaders(token) {
+    return {
+      apikey: CFG.key,
+      Authorization: 'Bearer ' + (token || CFG.key)
+    };
+  }
+
+  function req(path, options) {
+    options = options || {};
+    var headers = Object.assign({}, authHeaders(options.token), options.headers || {});
+    return fetch(CFG.url + path, {
+      method: options.method || 'GET',
+      headers: headers,
+      body: options.body
+    }).then(function (res) {
+      return res.text().then(function (t) {
+        return { status: res.status, ok: res.ok, text: t };
+      });
+    });
+  }
+
+  var results = [];
+  var list = [
+    { id: 'auth', name: '认证服务 /auth/v1 可达', run: function () {
+      return req('/auth/v1/settings').then(function (r) {
+        return r.status === 200
+          ? { state: 'pass', detail: 'HTTP 200，认证服务正常' }
+          : { state: 'fail', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
+      });
+    } },
+    { id: 'messages', name: '聊天表 messages 可读', run: function () {
+      return req('/rest/v1/' + CFG.table + '?select=id&limit=3').then(function (r) {
+        if (r.status === 200) {
+          var rows = [];
+          try { rows = JSON.parse(r.text); } catch (e) {}
+          return { state: 'pass', detail: 'HTTP 200，读到 ' + (Array.isArray(rows) ? rows.length : '?') + ' 行' };
+        }
+        if (r.status === 404) return { state: 'fail', detail: 'HTTP 404：表不存在，请先跑 supabase/chat.sql' };
+        return { state: 'fail', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
+      });
+    } },
+    { id: 'profiles', name: '用户资料表 profiles 可读', run: function () {
+      return req('/rest/v1/profiles?select=username&limit=3').then(function (r) {
+        if (r.status !== 200) return { state: 'fail', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
+        var rows = [];
+        try { rows = JSON.parse(r.text); } catch (e) {}
+        return { state: 'pass', detail: 'HTTP 200，前几个账号：' + (Array.isArray(rows) ? rows.map(function (x) { return x.username; }).join(', ') : '?') };
+      });
+    } },
+    { id: 'rls', name: '匿名写入应被拒绝（RLS）', run: function () {
+      return req('/rest/v1/' + CFG.table, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: '{}'
+      }).then(function (r) {
+        if (r.status === 401 || r.status === 403) {
+          return { state: 'pass', detail: 'HTTP ' + r.status + '，匿名写入被正确拦截' };
+        }
+        if (r.status === 400) {
+          return { state: 'warn', detail: 'HTTP 400：策略可能过宽（匿名可插入），请检查 RLS 策略' };
+        }
+        if (r.ok) return { state: 'warn', detail: 'HTTP ' + r.status + '：匿名可以插入！请立即收紧策略' };
+        return { state: 'warn', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
+      });
+    } },
+    { id: 'session', name: '云端登录会话', run: function () {
+      var s = readSession();
+      if (!s || !s.token) {
+        return Promise.resolve({ state: 'warn', detail: '未检测到云端会话。先打开 login.html 登录，再回来重跑' });
+      }
+      return req('/auth/v1/user', { token: s.token }).then(function (r) {
+        if (r.ok) {
+          var user = {};
+          try { user = JSON.parse(r.text); } catch (e) {}
+          return { state: 'pass', detail: '已登录：' + (user.email || (s.user && s.user.name) || '未知账号') };
+        }
+        return { state: 'fail', detail: 'HTTP ' + r.status + '：令牌无效或已过期，请重新登录' };
+      });
+    } }
+  ];
+
+  function render(rows) {
+    $('#checks').innerHTML = rows.map(function (r) {
+      var badge = r.state === 'pass' ? 'PASS' : r.state === 'warn' ? 'WARN' : r.state === 'fail' ? 'FAIL' : '…';
+      return '<div class="row"><span class="name">' + esc(r.name) +
+        (r.detail ? '<div class="detail">' + esc(r.detail) + '</div>' : '') +
+        '</span><span class="badge ' + (r.state || 'run') + '">' + badge + '</span></div>';
+    }).join('');
+  }
+
+  function run() {
+    var btn = $('#runBtn');
+    btn.disabled = true;
+    btn.textContent = '自检中…';
+    results = list.map(function (c) { return { name: c.name, state: 'run', detail: '检查中…' }; });
+    render(results);
+
+    var chain = Promise.resolve();
+    list.forEach(function (c, i) {
+      chain = chain.then(function () {
+        return c.run().then(function (r) {
+          results[i] = { name: c.name, state: r.state, detail: r.detail };
+          render(results);
+        }).catch(function (e) {
+          results[i] = { name: c.name, state: 'fail', detail: '网络错误：' + e.message };
+          render(results);
+        });
+      });
+    });
+
+    chain.then(function () {
+      var lines = ['PSYCHE-07 系统自检报告'];
+      lines.push('时间：' + new Date().toLocaleString());
+      lines.push('主机：' + location.origin);
+      lines.push('会话：' + (readSession() ? '有' : '无'));
+      lines.push('');
+      results.forEach(function (r) {
+        var tag = r.state === 'pass' ? '[PASS]' : r.state === 'warn' ? '[WARN]' : '[FAIL]';
+        lines.push(tag + ' ' + r.name + (r.detail ? ' — ' + r.detail : ''));
+      });
+      var report = lines.join('\n');
+      var pre = $('#report');
+      pre.textContent = report;
+      pre.style.display = 'block';
+      btn.disabled = false;
+      btn.textContent = '重新运行';
+    });
+  }
+
+  $('#runBtn').addEventListener('click', run);
+  $('#copyBtn').addEventListener('click', function () {
+    var report = $('#report').textContent;
+    if (!report || report.indexOf('（运行后生成）') >= 0) { alert('先运行一次自检'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(report).then(function () { alert('报告已复制'); }).catch(function () { alert('复制失败，请手动选择报告文本'); });
+    } else {
+      alert('当前浏览器不支持剪贴板，请手动选择报告文本');
+    }
+  });
+
+  // 自动运行一次
+  setTimeout(run, 300);
+})();
+</script>
+</body>
+</html>

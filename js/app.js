@@ -1,4 +1,4 @@
-﻿﻿/* ============================================================
+﻿﻿﻿/* ============================================================
    异常精神状态研究总局 · 前端逻辑
    纯静态，无依赖，file:// 直接打开可用。
    ============================================================ */
@@ -211,12 +211,17 @@
 
   function logout() {
     if (!window.Auth) return;
+    const wasCloud = !!(Auth.hasCloud && Auth.hasCloud());
     Auth.logout();
     closeModal();
     updateUserChip();
     state.entered = false;
     state._enteredOnce = false;
     try { sessionStorage.removeItem('psyche.next'); } catch (e) {}
+    if (wasCloud) {
+      window.location.href = 'login.html';
+      return;
+    }
     location.hash = '#/login';
     toast('会话已终止。观测记录保留。');
   }
@@ -1640,7 +1645,9 @@
     const path = currentPath();
     if (path !== '/' && path !== '') {
       finishBoot();
-      route();
+      const go = () => route();
+      if (window.Auth && Auth.refreshCloud) Auth.refreshCloud().then(go, go);
+      else go();
     } else {
       boot();
       setMode('landing-mode');

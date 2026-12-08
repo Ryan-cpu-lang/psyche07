@@ -9,24 +9,23 @@
 
 - 建议使用 Chrome / Edge；手机浏览器同样适配。
 
-## 两个登录入口（当前状态）
+## 登录方式（已打通）
 
-| 入口 | 认证方式 | 账号 |
+推荐入口：`login.html`（云端 Supabase）。登录成功后自动跳 `index.html#/overview`，**主站会识别云端会话，不用再登一次**。
+
+| 入口 | 认证 | 说明 |
 |---|---|---|
-| 主站内置 `index.html#/login` | 本地演示（`js/auth.js`） | 编号 `07-DELTA` / 凭证 `psyche07`，或点「注册」建本地账号（只存本机） |
-| 独立登录页 `login.html` | **云端 Supabase**（朋友搭建） | 观测员编号 → 自动映射为 `编号@example.com`；需先在页面注册 |
+| `login.html` | 云端 Supabase | 编号 → `编号@example.com`；注册后即可登录；登录成功自动进站 |
+| `index.html#/login` | 本地演示 | 当没有云端会话时的备用入口：`07-DELTA` / `psyche07` |
 
-云端登录页目前的行为：
+云端会话的行为：
 
-- Supabase 项目：`nxncqhyxjcoyarftnorp.supabase.co`；认证走 GoTrue `/auth/v1/token`、`/auth/v1/signup`、`/auth/v1/logout`。
-- 用户资料读 `profiles` 表（`username` / `minecraft_name` / `role`），登录成功后写入会话。
-- 会话键为 `psyche.login.session.v2`，含 access_token / refresh_token / 过期时间；页面加载时自动刷新令牌。
-- 连续 5 次失败锁 30 秒；服务端 400/401 会被映射成「编号或凭证不正确」。
-- `redirectUrl` 目前留空：登录成功停在结果面板。填成 `index.html#/overview` 即可登录后直接进站。
-- **两套登录尚未打通**：在 `login.html` 登录成功，不会自动让主站认账。要打通，要么把云端逻辑搬进 `js/auth.js`，要么让主站入口改成 `login.html`。
-- Supabase 的 publishable key 出现在前端属正常设计；真正的权限控制必须依赖 RLS / 服务端校验，不能只靠页面。
+- 会话键 `psyche.login.session.v2`（access_token / refresh_token / 过期时间），登录页和主站同域共享。
+- 主站启动时调用 `Auth.refreshCloud()`：令牌快过期会自动续期；续期失败则清掉云端会话、回到登录页。
+- 右上角用户徽标显示云端账号名与等级；**退出登录会同时清掉两边会话，并调用 Supabase `/auth/v1/logout`，然后回到 `login.html`**。
+- 内网通讯会自动使用云端身份发消息（只读访客仍可看，写入需要登录）。
 
-> 主站内置登录页（`#/login`）的「接入云端」配置见下方 `js/auth.js`。
+> 主站内置登录页的「接入自建 API」配置见下方 `js/auth.js`；当前默认走本地演示，不再作为主入口。
 
 ## 主站内置登录页（`index.html#/login`）
 

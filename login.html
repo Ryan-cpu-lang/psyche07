@@ -440,7 +440,7 @@
     supabaseUrl: 'https://nxncqhyxjcoyarftnorp.supabase.co',
     supabaseKey: 'sb_publishable_2DYilcVxkEzAZ1xI9yKByg_0awbx_Pp',
     emailDomain: 'example.com',              // 编号会拼成「编号@example.com」作为登录邮箱
-    redirectUrl: '',                         // 登录成功后跳转地址；留空则显示结果面板
+    redirectUrl: 'index.html#/overview',    // 登录成功后直接进站
     demo: { id: '07-DELTA', password: 'psyche07' }
   };
 
@@ -778,7 +778,15 @@
     }
   }
 
+  function clearAppLocalSession() {
+    try {
+      localStorage.removeItem('psyche.session.v1');
+      sessionStorage.removeItem('psyche.session.tmp.v1');
+    } catch (e) {}
+  }
+
   function afterLogin(user, isNew) {
+    clearAppLocalSession();
     var box = $('#view-success');
     $('#okName').textContent = user.name || user.id;
     $('#okId').textContent = user.id;
