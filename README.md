@@ -9,24 +9,23 @@
 
 - 建议使用 Chrome / Edge；手机浏览器同样适配。
 
-## 两个登录入口（当前状态）
+## 登录方式（已打通）
 
-| 入口 | 认证方式 | 账号 |
+推荐入口：`login.html`（云端 Supabase）。登录成功后自动跳 `index.html#/overview`，**主站会识别云端会话，不用再登一次**。
+
+| 入口 | 认证 | 说明 |
 |---|---|---|
-| 主站内置 `index.html#/login` | 本地演示（`js/auth.js`） | 编号 `07-DELTA` / 凭证 `psyche07`，或点「注册」建本地账号（只存本机） |
-| 独立登录页 `login.html` | **云端 Supabase**（朋友搭建） | 观测员编号 → 自动映射为 `编号@example.com`；需先在页面注册 |
+| `login.html` | 云端 Supabase | 编号 → `编号@example.com`；注册后即可登录；登录成功自动进站 |
+| `index.html#/login` | 本地演示 | 当没有云端会话时的备用入口：`07-DELTA` / `psyche07` |
 
-云端登录页目前的行为：
+云端会话的行为：
 
-- Supabase 项目：`nxncqhyxjcoyarftnorp.supabase.co`；认证走 GoTrue `/auth/v1/token`、`/auth/v1/signup`、`/auth/v1/logout`。
-- 用户资料读 `profiles` 表（`username` / `minecraft_name` / `role`），登录成功后写入会话。
-- 会话键为 `psyche.login.session.v2`，含 access_token / refresh_token / 过期时间；页面加载时自动刷新令牌。
-- 连续 5 次失败锁 30 秒；服务端 400/401 会被映射成「编号或凭证不正确」。
-- `redirectUrl` 目前留空：登录成功停在结果面板。填成 `index.html#/overview` 即可登录后直接进站。
-- **两套登录尚未打通**：在 `login.html` 登录成功，不会自动让主站认账。要打通，要么把云端逻辑搬进 `js/auth.js`，要么让主站入口改成 `login.html`。
-- Supabase 的 publishable key 出现在前端属正常设计；真正的权限控制必须依赖 RLS / 服务端校验，不能只靠页面。
+- 会话键 `psyche.login.session.v2`（access_token / refresh_token / 过期时间），登录页和主站同域共享。
+- 主站启动时调用 `Auth.refreshCloud()`：令牌快过期会自动续期；续期失败则清掉云端会话、回到登录页。
+- 右上角用户徽标显示云端账号名与等级；**退出登录会同时清掉两边会话，并调用 Supabase `/auth/v1/logout`，然后回到 `login.html`**。
+- 内网通讯会自动使用云端身份发消息（只读访客仍可看，写入需要登录）。
 
-> 主站内置登录页（`#/login`）的「接入云端」配置见下方 `js/auth.js`。
+> 主站内置登录页的「接入自建 API」配置见下方 `js/auth.js`；当前默认走本地演示，不再作为主入口。
 
 ## 主站内置登录页（`index.html#/login`）
 
@@ -58,7 +57,31 @@ var CONFIG = {
 | `#/cases` | 病例档案：12 份档案，支持搜索、等级筛选、状态筛选，点开看完整病历 |
 | `#/spectrum` | 症状图谱：五维认知偏移雷达图、症状分布、分级构成 |
 | `#/logs` | 观测日志：终端式实时日志，可按 警报/观测/系统 过滤，自动滚动 |
+| `#/self-test` | 症状自测：6 道题 → 偏移值 / 分级 / 档案编号，可复制结果（本地保存） |
+| `#/chat` | 内网通讯：B 区值班频道，可发消息；默认本地频道，接上 Supabase 后自动走云端 |
 | `#/about` | 研究须知：机构简介、值班守则、免责声明、真实心理援助热线 |
+
+> 总览页顶部新增「值班签到」：连续天数记录在本地，签到会提示观测积分。
+
+## 互动与内网通讯
+
+- **值班签到**（总览页顶部）：记录连续签到天数，跨天自动续接，当天重复点击会提示已签到。
+- **症状自测**（`#/self-test`）：6 道题，按最近 7 天真实感受作答；结果给出 0–18 偏移值、五档分级、档案编号，可一键复制。只存本机，不上传。
+- **内网通讯**（`#/chat`）：单个频道「#B 区值班频道」。
+  - 默认**本地频道**：消息存在浏览器 + `BroadcastChannel` 同源多标签同步，发送后偶尔会有“值班护士 / 档案室 / 未知终端”回你两句话。
+  - 接上 Supabase 后自动切**云端频道**：读 `messages` 表、每 5 秒轮询新消息，消息写入数据库。
+  - 云端模式需要：① 云端登录会话（在 `login.html` 登录过，同一域名下 localStorage 共享）；② 已经建好 `messages` 表。
+- **档案详情彩蛋**：「申请调阅全文」现在可以点，会收到一份驳回批复。
+
+### 开启云端聊天（需要朋友执行一次）
+
+在 Supabase SQL Editor 里执行项目里的 [`supabase/chat.sql`](supabase/chat.sql)：
+
+- 建表 `public.messages`（`channel / author / level / content / created_at`）
+- 开启 RLS：所有人可读，**只有登录用户可发**（anon key 不能刷屏）
+- 可选：把表加入 `supabase_realtime` 发布，后续可换实时订阅
+
+执行完刷新页面，`#/chat` 右上角会显示「云端频道」。没登录/没建表时自动用本地频道，不影响演示。
 
 ## 恐怖感从哪里来
 

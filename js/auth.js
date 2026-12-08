@@ -1,4 +1,4 @@
-/* ============================================================
+﻿/* ============================================================
    身份核验模块（演示版）
    ------------------------------------------------------------
    默认使用浏览器本地账户，方便直接演示；
@@ -19,6 +19,32 @@
   var ACC_KEY = 'psyche.accounts.v1';
   var SESSION_LOCAL = 'psyche.session.v1';
   var SESSION_TEMP = 'psyche.session.tmp.v1';
+
+  /* ---------- 云端会话（由 login.html 写入，同域共享） ---------- */
+  var CLOUD_SESSION_LOCAL = 'psyche.login.session.v2';
+  var CLOUD_SESSION_TEMP = 'psyche.login.tmp.v2';
+  var CLOUD = {
+    url: 'https://nxncqhyxjcoyarftnorp.supabase.co',
+    key: 'sb_publishable_2DYilcVxkEzAZ1xI9yKByg_0awbx_Pp'
+  };
+
+  function readCloudSession() {
+    try {
+      var raw = localStorage.getItem(CLOUD_SESSION_LOCAL) || sessionStorage.getItem(CLOUD_SESSION_TEMP);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (!s || !s.user) return null;
+      return s;
+    } catch (e) { return null; }
+  }
+
+  function cloudSlot() {
+    try {
+      if (localStorage.getItem(CLOUD_SESSION_LOCAL)) return { store: localStorage, key: CLOUD_SESSION_LOCAL };
+      if (sessionStorage.getItem(CLOUD_SESSION_TEMP)) return { store: sessionStorage, key: CLOUD_SESSION_TEMP };
+    } catch (e) {}
+    return null;
+  }
   var ATTEMPT_PREFIX = 'psyche.attempt.';
 
   function hash(text) {
@@ -98,6 +124,8 @@
     config: CONFIG,
 
     current: function () {
+      var cloud = readCloudSession();
+      if (cloud && cloud.user) return cloud.user;
       var raw = null;
       try { raw = localStorage.getItem(SESSION_LOCAL) || sessionStorage.getItem(SESSION_TEMP); } catch (e) {}
       if (!raw) return null;
@@ -109,11 +137,50 @@
     },
 
     token: function () {
+      var cloud = readCloudSession();
+      if (cloud && cloud.token) return cloud.token;
       try {
         var raw = localStorage.getItem(SESSION_LOCAL) || sessionStorage.getItem(SESSION_TEMP);
         if (!raw) return null;
         return (JSON.parse(raw) || {}).token || null;
       } catch (e) { return null; }
+    },
+
+    hasCloud: function () { return !!readCloudSession(); },
+
+    /* 云端会话过期时自动续期；失败则清掉云端会话 */
+    refreshCloud: function () {
+      var cloud = readCloudSession();
+      if (!cloud || !cloud.user) return Promise.resolve(false);
+      if (!cloud.expiresAt || cloud.expiresAt > Date.now() + 60000) return Promise.resolve(true);
+      if (!cloud.refresh) return Promise.resolve(false);
+
+      var slot = cloudSlot();
+      return fetch(CLOUD.url + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': CLOUD.key },
+        body: JSON.stringify({ refresh_token: cloud.refresh })
+      }).then(function (res) {
+        if (!res.ok) throw new Error('refresh ' + res.status);
+        return res.json();
+      }).then(function (d) {
+        var payload = JSON.stringify({
+          user: cloud.user,
+          token: d.access_token,
+          refresh: d.refresh_token || cloud.refresh,
+          expiresAt: Date.now() + (d.expires_in || 3600) * 1000 - 30000,
+          at: Date.now()
+        });
+        if (slot) slot.store.setItem(slot.key, payload);
+        else localStorage.setItem(CLOUD_SESSION_LOCAL, payload);
+        return true;
+      }).catch(function () {
+        try {
+          localStorage.removeItem(CLOUD_SESSION_LOCAL);
+          sessionStorage.removeItem(CLOUD_SESSION_TEMP);
+        } catch (e) {}
+        return false;
+      });
     },
 
     setSession: function (user, token, remember) {
@@ -233,18 +300,27 @@
     },
 
     logout: function () {
+      var cloud = readCloudSession();
+      var localToken = this.token();
       try {
         localStorage.removeItem(SESSION_LOCAL);
         sessionStorage.removeItem(SESSION_TEMP);
+        localStorage.removeItem(CLOUD_SESSION_LOCAL);
+        sessionStorage.removeItem(CLOUD_SESSION_TEMP);
       } catch (e) {}
-      if (CONFIG.mode === 'api') {
-        var token = this.token();
-        if (token) {
-          apiFetch(CONFIG.logoutPath, {
+      if (cloud && cloud.token) {
+        try {
+          fetch(CLOUD.url + '/auth/v1/logout', {
             method: 'POST',
-            headers: { 'Authorization': 'Bearer ' + token }
+            headers: { 'apikey': CLOUD.key, 'Authorization': 'Bearer ' + cloud.token }
           }).catch(function () {});
-        }
+        } catch (e) {}
+      }
+      if (CONFIG.mode === 'api' && localToken) {
+        apiFetch(CONFIG.logoutPath, {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + localToken }
+        }).catch(function () {});
       }
     },
 
