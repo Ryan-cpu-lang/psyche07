@@ -1192,8 +1192,10 @@
               <div class="member-list" id="memberList"><div class="member-empty">读取成员中…</div></div>
               <div class="comms-admin" id="commsAdmin" hidden>
                 <div class="comms-label" style="margin-top:16px">管理 / MODERATION</div>
+                <p class="comms-note" id="modHint"></p>
                 <button class="comms-channel admin-act" type="button" id="btnRefreshMembers">刷新成员</button>
                 <button class="comms-channel admin-act danger" type="button" id="btnClearChannel">清空公共频道</button>
+                <p class="comms-note">消息悬停后点右侧 ✕ 可删除；点成员进私聊后右上角可禁言。</p>
               </div>
             </aside>
             <section class="comms-main panel">
@@ -1532,7 +1534,15 @@
     let meUid = null;
     let meRole = 'member';
     let meMuted = false;
-    const isMod = () => meRole === 'admin';
+    /* 先用会话里的 role 兜底，保证即使 myRole() 请求失败，管理员入口也能出现 */
+    try {
+      const cur = window.Auth && Auth.current();
+      if (cur) {
+        if (cur.role) meRole = cur.role;
+        if (cur.uid) meUid = cur.uid;
+      }
+    } catch (e) {}
+    const isMod = () => meRole === 'admin' || isAdmin();
     let target = { type: 'public', name: '公共频道' };
     let dmUser = null;
     let messages = [];
@@ -1643,6 +1653,7 @@
 
     const renderMembers = (list) => {
       const me = chat.identity();
+      const mutedOf = (u) => (chat.isMuted ? chat.isMuted(u) : false);
       const others = (list || []).filter((u) => {
         if (meUid && String(u.id) === String(meUid)) return false;
         if (!meUid && u.name === me.name && u.username === me.id) return false;
@@ -1654,10 +1665,10 @@
         return;
       }
       memberList.innerHTML = others.map((u) => `
-        <button class="member-btn${chat.isMuted(u) ? ' muted' : ''}" type="button" data-uid="${esc(u.id)}" data-name="${esc(u.name)}">
+        <button class="member-btn${mutedOf(u) ? ' muted' : ''}" type="button" data-uid="${esc(u.id)}" data-name="${esc(u.name)}">
           <span class="member-ava">${esc(String(u.name).slice(0, 1))}</span>
           <span class="member-name">${esc(u.name)}</span>
-          ${chat.isMuted(u) ? '<span class="member-tag">禁言</span>' : ''}
+          ${mutedOf(u) ? '<span class="member-tag">禁言</span>' : ''}
         </button>`).join('');
       $$('.member-btn', memberList).forEach((btn) => btn.addEventListener('click', () => {
         openDM({ id: btn.dataset.uid, name: btn.dataset.name });
@@ -1666,15 +1677,26 @@
 
     const loadMembers = () => {
       memberList.innerHTML = '<div class="member-empty">读取成员中…</div>';
-      chat.myRole().then((me) => {
+      const roleReq = chat.myRole ? chat.myRole() : Promise.reject({ code: 'stale_bundle' });
+      roleReq.then((me) => {
         meUid = me.uid;
         meRole = me.role;
         meMuted = !!me.muted;
       }).catch(() => {
-        meRole = 'member';
+        /* 请求失败时保留会话里的 role，不要直接降级成 member */
+        try {
+          const cur = window.Auth && Auth.current();
+          if (cur && cur.role) meRole = cur.role;
+        } catch (e) {}
       }).then(() => chat.members()).then((list) => {
         renderMembers(list);
         if (commsAdmin) commsAdmin.hidden = !isMod();
+        const modHint = $('#modHint');
+        if (modHint) {
+          modHint.textContent = meRole === 'admin'
+            ? '数据库角色：admin（删除 / 禁言已启用）'
+            : '当前只是前端解锁（API KEY）；删除 / 禁言需要数据库 role=admin';
+        }
         if (dmUser) {
           const fresh = (list || []).filter((u) => String(u.id) === String(dmUser.id))[0];
           if (fresh) dmUser.mutedUntil = fresh.mutedUntil;
@@ -1698,6 +1720,7 @@
     if (clearBtn) clearBtn.addEventListener('click', () => {
       if (!isMod()) return;
       if (!confirm('确定清空公共频道的全部消息？此操作不可恢复。')) return;
+      if (!chat.clearChannel) { toast('页面版本过旧，请按 Ctrl+F5 强制刷新。', true); return; }
       chat.clearChannel().then(() => {
         toast('公共频道已清空。');
         if (target.type === 'public') openPublic();
@@ -1710,6 +1733,7 @@
       if (!btn || !isMod()) return;
       const id = btn.dataset.del;
       if (!confirm('删除这条消息？')) return;
+      if (!chat.deleteMessage) { toast('页面版本过旧，请按 Ctrl+F5 强制刷新。', true); return; }
       chat.deleteMessage(id).then(() => {
         messages = messages.filter((m) => String(m.id) !== String(id));
         render(false);
@@ -1726,6 +1750,7 @@
       if (mode === '30') until = new Date(Date.now() + 30 * 60000).toISOString();
       else if (mode === '1440') until = new Date(Date.now() + 1440 * 60000).toISOString();
       else if (mode === 'forever') until = new Date(Date.now() + 100 * 365 * 24 * 3600 * 1000).toISOString();
+      if (!chat.setMute) { toast('页面版本过旧，请按 Ctrl+F5 强制刷新。', true); return; }
       chat.setMute(dmUser.id, until).then(() => {
         dmUser.mutedUntil = until;
         toast(mode === 'off' ? ('已解除 ' + dmUser.name + ' 的禁言。') : ('已禁言 ' + dmUser.name + '。'));
@@ -1846,6 +1871,22 @@
     const reqBtn = $('#requestFullAccess');
     if (reqBtn) {
       reqBtn.addEventListener('click', () => {
+        if (isAdmin()) {
+          /* 管理员：批复通过；若该档案仍被封存，就地解除 */
+          const modal = reqBtn.closest('.modal');
+          const redacted = modal ? modal.querySelector('.redacted') : null;
+          if (redacted) {
+            const wrap = redacted.parentNode;
+            wrap.innerHTML = `<div class="rec-title">封存附录 / SEALED APPENDIX</div>
+              <div class="sealed-content">${(CASE_SEALED[c.code] || []).map((p) => `<p>${esc(p)}</p>`).join('')}</div>
+              <p class="sealed-tag">管理员越权调阅 · 封存已解除 · 本次操作已记入审计日志</p>`;
+          }
+          reqBtn.disabled = true;
+          reqBtn.textContent = '已通过';
+          toast('调阅申请已提交。批复：通过（管理员越权调阅）——档案室', true);
+          showWhisper('管理员权限已生效。你原本不该看到这些。');
+          return;
+        }
         reqBtn.disabled = true;
         reqBtn.textContent = '已驳回';
         toast('调阅申请已提交。批复：不通过。——档案室', true);
