@@ -18,6 +18,9 @@
 | `login.html` | 云端 Supabase | 编号 → `编号@example.com`；注册后即可登录；登录成功自动进站 |
 | `index.html#/login` | 本地演示 | 当没有云端会话时的备用入口：`07-DELTA` / `psyche07` |
 
+- **公网域名访问时，主站内置的本地演示登录会被自动禁用**：未登录点「进入档案库」或直接访问受保护页面，都会跳转到 `login.html`（云端账号）。
+  只有在 `file://` 双击预览或 `localhost` 调试时才保留本地演示账号，方便离线看页面。
+
 云端会话的行为：
 
 - 会话键 `psyche.login.session.v2`（access_token / refresh_token / 过期时间），登录页和主站同域共享。

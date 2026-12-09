@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿/* ============================================================
+﻿﻿﻿﻿﻿﻿﻿/* ============================================================
    异常精神状态研究总局 · 前端逻辑
    纯静态，无依赖，file:// 直接打开可用。
    ============================================================ */
@@ -38,6 +38,10 @@
     chatTimer: null,
     chatPoll: null
   };
+
+  /* 公网部署时禁止本地演示登录；file:// / localhost 预览保留 */
+  const CLOUD_ONLY = !(location.protocol === 'file:' ||
+    location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '');
 
   /* ---------- 等级 / 管理员 ---------- */
   /* 只保存密钥的 SHA-256 哈希，源码里不存在明文密钥 */
@@ -394,6 +398,7 @@
     finishBoot();
     if (window.Auth && !Auth.current()) {
       try { sessionStorage.setItem('psyche.next', path || '/overview'); } catch (e) {}
+      if (CLOUD_ONLY) { window.location.href = 'login.html'; return; }
       location.hash = '#/login';
       renderAuth('login');
       return;
@@ -780,6 +785,11 @@
   function route() {
     const raw = currentPath();
 
+    if (AUTH_MODES[raw] && CLOUD_ONLY) {
+      window.location.href = 'login.html';
+      return;
+    }
+
     if (AUTH_MODES[raw]) {
       if (window.Auth && Auth.current() && raw === '/login') {
         location.replace('#/overview');
@@ -798,6 +808,7 @@
     /* 公共频道允许访客只读；其他页面仍需要登录 */
     if (raw !== '/chat' && window.Auth && !Auth.current()) {
       try { sessionStorage.setItem('psyche.next', raw); } catch (e) {}
+      if (CLOUD_ONLY) { window.location.href = 'login.html'; return; }
       location.replace('#/login');
       renderAuth('login');
       return;
