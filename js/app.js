@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿/* ============================================================
+/* ============================================================
    异常精神状态研究总局 · 前端逻辑
    纯静态，无依赖，file:// 直接打开可用。
    ============================================================ */
@@ -1190,11 +1190,17 @@
               <button class="comms-channel active" id="chanPublic" type="button"><span class="led"></span># 公共频道</button>
               <div class="comms-label" style="margin-top:16px">成员 / MEMBERS · <span id="memberCount">—</span></div>
               <div class="member-list" id="memberList"><div class="member-empty">读取成员中…</div></div>
+              <div class="comms-admin" id="commsAdmin" hidden>
+                <div class="comms-label" style="margin-top:16px">管理 / MODERATION</div>
+                <button class="comms-channel admin-act" type="button" id="btnRefreshMembers">刷新成员</button>
+                <button class="comms-channel admin-act danger" type="button" id="btnClearChannel">清空公共频道</button>
+              </div>
             </aside>
             <section class="comms-main panel">
               <div class="chat-head">
                 <div class="chat-title" id="chatTitle"><span class="led"></span># 公共频道</div>
                 <div class="chat-meta">
+                  <span id="modBar" class="chat-mod"></span>
                   <span id="chatMode" class="tag dim">连接中…</span>
                   <span id="chatCount" class="panel-sub"></span>
                 </div>
@@ -1484,7 +1490,7 @@
     });
   }
 
-  function chatMessageHtml(m) {
+  function chatMessageHtml(m, admin) {
     if (m.kind === 'system') {
       return `<div class="chat-system"><span>${esc(m.text)}</span></div>`;
     }
@@ -1493,13 +1499,14 @@
     const lv = Number(m.level) || 1;
     const lvColor = userLevelColor(lv);
     return `
-      <div class="chat-row${own ? ' own' : ''}">
+      <div class="chat-row${own ? ' own' : ''}" data-id="${esc(m.id)}">
         <div class="chat-ava lv${lv}">${esc(initial)}</div>
         <div class="chat-body">
           <div class="chat-line">
             <b>${esc(m.author)}</b>
             <span class="tag ${lvColor}">Lv.${lv}</span>
             <time>${window.PsycheChat ? PsycheChat.timeText(m.at) : ''}</time>
+            ${admin ? `<button class="chat-del" type="button" data-del="${esc(m.id)}" title="删除这条消息">✕</button>` : ''}
           </div>
           <p>${esc(m.text)}</p>
         </div>
@@ -1516,17 +1523,23 @@
     const titleEl = $('#chatTitle');
     const memberList = $('#memberList');
     const memberCount = $('#memberCount');
+    const modBar = $('#modBar');
+    const commsAdmin = $('#commsAdmin');
     if (!feed || !form || !input || !window.PsycheChat) return;
 
     const chat = PsycheChat;
     const canPost = () => { try { return !!chat.canPost(); } catch (e) { return false; } };
+    let meUid = null;
+    let meRole = 'member';
+    let meMuted = false;
+    const isMod = () => meRole === 'admin';
     let target = { type: 'public', name: '公共频道' };
     let dmUser = null;
     let messages = [];
 
     const render = (scroll) => {
       feed.innerHTML = messages.length
-        ? messages.map(chatMessageHtml).join('')
+        ? messages.map((m) => chatMessageHtml(m, isMod())).join('')
         : '<div class="chat-empty">还没有消息。登录后发第一条。</div>';
       if (scroll !== false) feed.scrollTop = feed.scrollHeight;
       if (countEl) countEl.textContent = messages.length + ' 条';
@@ -1541,77 +1554,190 @@
 
     const updateComposer = () => {
       const ok = canPost();
-      input.disabled = !ok;
-      sendBtn.disabled = !ok;
-      input.placeholder = ok
-        ? (target.type === 'dm' ? ('私信 ' + target.name + '…') : '输入消息，所有在线用户可见…')
-        : '登录后可参与对话（先打开 login.html 登录）';
-      form.classList.toggle('locked', !ok);
+      const mutedHere = ok && meMuted && target.type === 'public';
+      input.disabled = !ok || mutedHere;
+      sendBtn.disabled = !ok || mutedHere;
+      input.placeholder = !ok
+        ? '登录后可参与对话（先打开 login.html 登录）'
+        : mutedHere
+          ? '你已被管理员禁言，暂时不能在公共频道发言'
+          : (target.type === 'dm' ? ('私信 ' + target.name + '…') : '输入消息，所有在线用户可见…');
+      form.classList.toggle('locked', !ok || mutedHere);
+    };
+
+    const modErrorText = (err) => {
+      if (!err) return '操作失败。';
+      if (err.code === 'not_admin') return '只有数据库 role=admin 的账号才能执行管理操作。';
+      if (err.status === 401) return '登录已失效，请重新登录。';
+      return '操作失败' + (err.status ? '（HTTP ' + err.status + '）' : '') + '。';
+    };
+
+    const paintModBar = () => {
+      if (!modBar) return;
+      modBar.innerHTML = '';
+      if (!isMod()) return;
+      if (target.type === 'dm' && dmUser) {
+        modBar.innerHTML = `<button class="mini" type="button" data-mute="30">禁言30分</button>` +
+          `<button class="mini" type="button" data-mute="1440">1天</button>` +
+          `<button class="mini" type="button" data-mute="forever">永久</button>` +
+          `<button class="mini" type="button" data-mute="off">解除</button>`;
+      }
+    };
+
+    const paintTarget = () => {
+      if (titleEl) {
+        titleEl.innerHTML = target.type === 'dm'
+          ? '私信 · ' + esc(target.name)
+          : '<span class="led"></span># 公共频道';
+      }
+      const chan = $('#chanPublic');
+      if (chan) chan.classList.toggle('active', target.type === 'public');
+      $$('.member-btn').forEach((b) => {
+        b.classList.toggle('active', target.type === 'dm' && !!dmUser && String(b.dataset.uid) === String(dmUser.id));
+      });
+      paintModBar();
+      updateComposer();
     };
 
     const openPublic = () => {
       target = { type: 'public', name: '公共频道' };
       dmUser = null;
-      if (titleEl) titleEl.innerHTML = '<span class="led"></span># 公共频道';
-      const chan = $('#chanPublic');
-      if (chan) chan.classList.add('active');
-      $$('.member-btn').forEach((b) => b.classList.remove('active'));
-      updateComposer();
-      chat.load().then((res) => { messages = res.messages || []; setMode(res.mode); render(); });
+      messages = [];
+      paintTarget();
+      render();
+      chat.load().then((res) => {
+        messages = res.messages || [];
+        setMode(res.mode);
+        render();
+      }).catch(() => {});
     };
 
     const openDM = (user) => {
       if (!canPost()) { toast('登录后才能和用户私聊。请先到 login.html 登录。', true); return; }
+      if (meUid && String(user.id) === String(meUid)) { toast('这是你自己的账号，不能和自己私聊。'); return; }
       dmUser = user;
       target = { type: 'dm', name: user.name };
-      if (titleEl) titleEl.textContent = '私信 · ' + user.name;
-      const chan = $('#chanPublic');
-      if (chan) chan.classList.remove('active');
-      $$('.member-btn').forEach((b) => b.classList.toggle('active', b.dataset.uid === user.id));
-      updateComposer();
       messages = [];
+      paintTarget();
       render();
       chat.loadDM(user.id).then((res) => {
         setMode(res.mode);
         messages = res.messages || [];
         render();
       }).catch((err) => {
-        if (err && err.code === 'dm_table_missing') {
+        if (err && err.code === 'login_required') {
+          feed.innerHTML = '<div class="chat-empty">登录状态已失效，请重新登录后再试。</div>';
+          toast('登录状态已失效，请重新登录。', true);
+        } else if (err && err.code === 'dm_table_missing') {
           feed.innerHTML = '<div class="chat-empty">私信表尚未创建。请管理员运行 supabase/direct-messages.sql。</div>';
           toast('私信表不存在，请先运行 direct-messages.sql', true);
-        } else if (err && err.code === 'login_required') {
-          toast('登录状态已失效，请重新登录。', true);
+        } else if (err && err.code === 'rls_denied') {
+          feed.innerHTML = '<div class="chat-empty">私信权限被拒绝（RLS）。请确认已运行 direct-messages.sql 里的策略。</div>';
+          toast('私信被权限策略拒绝（HTTP ' + (err.status || 403) + '）', true);
         } else {
-          toast('私信加载失败，请稍后重试。', true);
+          feed.innerHTML = '<div class="chat-empty">私信加载失败' + (err && err.status ? '（HTTP ' + err.status + '）' : '') + '。</div>';
+          toast('私信加载失败' + (err && err.status ? '：HTTP ' + err.status : ''), true);
         }
       });
     };
 
-    // 成员列表
-    chat.members().then((list) => {
+    const renderMembers = (list) => {
       const me = chat.identity();
-      const others = (list || []).filter((u) => u.name !== me.name && u.username !== me.id);
+      const others = (list || []).filter((u) => {
+        if (meUid && String(u.id) === String(meUid)) return false;
+        if (!meUid && u.name === me.name && u.username === me.id) return false;
+        return true;
+      });
       if (memberCount) memberCount.textContent = others.length + ' 人';
       if (!others.length) {
         memberList.innerHTML = '<div class="member-empty">暂无其他成员</div>';
         return;
       }
       memberList.innerHTML = others.map((u) => `
-        <button class="member-btn" type="button" data-uid="${esc(u.id)}" data-name="${esc(u.name)}">
+        <button class="member-btn${chat.isMuted(u) ? ' muted' : ''}" type="button" data-uid="${esc(u.id)}" data-name="${esc(u.name)}">
           <span class="member-ava">${esc(String(u.name).slice(0, 1))}</span>
           <span class="member-name">${esc(u.name)}</span>
+          ${chat.isMuted(u) ? '<span class="member-tag">禁言</span>' : ''}
         </button>`).join('');
       $$('.member-btn', memberList).forEach((btn) => btn.addEventListener('click', () => {
         openDM({ id: btn.dataset.uid, name: btn.dataset.name });
       }));
-    }).catch(() => {
-      memberList.innerHTML = '<div class="member-empty">成员列表读取失败</div>';
+    };
+
+    const loadMembers = () => {
+      memberList.innerHTML = '<div class="member-empty">读取成员中…</div>';
+      chat.myRole().then((me) => {
+        meUid = me.uid;
+        meRole = me.role;
+        meMuted = !!me.muted;
+      }).catch(() => {
+        meRole = 'member';
+      }).then(() => chat.members()).then((list) => {
+        renderMembers(list);
+        if (commsAdmin) commsAdmin.hidden = !isMod();
+        if (dmUser) {
+          const fresh = (list || []).filter((u) => String(u.id) === String(dmUser.id))[0];
+          if (fresh) dmUser.mutedUntil = fresh.mutedUntil;
+        }
+        paintModBar();
+        updateComposer();
+        render();
+      }).catch(() => {
+        memberList.innerHTML = '<div class="member-empty">成员列表读取失败</div>';
+      });
+    };
+
+    // 公共频道切换（之前漏了绑定，导致进入私信后回不去）
+    const chanBtn = $('#chanPublic');
+    if (chanBtn) chanBtn.addEventListener('click', openPublic);
+
+    const refreshBtn = $('#btnRefreshMembers');
+    if (refreshBtn) refreshBtn.addEventListener('click', loadMembers);
+
+    const clearBtn = $('#btnClearChannel');
+    if (clearBtn) clearBtn.addEventListener('click', () => {
+      if (!isMod()) return;
+      if (!confirm('确定清空公共频道的全部消息？此操作不可恢复。')) return;
+      chat.clearChannel().then(() => {
+        toast('公共频道已清空。');
+        if (target.type === 'public') openPublic();
+      }).catch((err) => toast(modErrorText(err), true));
+    });
+
+    // 管理员删除单条消息
+    feed.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-del]');
+      if (!btn || !isMod()) return;
+      const id = btn.dataset.del;
+      if (!confirm('删除这条消息？')) return;
+      chat.deleteMessage(id).then(() => {
+        messages = messages.filter((m) => String(m.id) !== String(id));
+        render(false);
+        toast('消息已删除。');
+      }).catch((err) => toast(modErrorText(err), true));
+    });
+
+    // 管理员禁言 / 解除
+    if (modBar) modBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mute]');
+      if (!btn || !isMod() || target.type !== 'dm' || !dmUser) return;
+      const mode = btn.dataset.mute;
+      let until = null;
+      if (mode === '30') until = new Date(Date.now() + 30 * 60000).toISOString();
+      else if (mode === '1440') until = new Date(Date.now() + 1440 * 60000).toISOString();
+      else if (mode === 'forever') until = new Date(Date.now() + 100 * 365 * 24 * 3600 * 1000).toISOString();
+      chat.setMute(dmUser.id, until).then(() => {
+        dmUser.mutedUntil = until;
+        toast(mode === 'off' ? ('已解除 ' + dmUser.name + ' 的禁言。') : ('已禁言 ' + dmUser.name + '。'));
+        loadMembers();
+      }).catch((err) => toast(modErrorText(err), true));
     });
 
     // 发送
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       if (!canPost()) { toast('请先登录后再发言。'); return; }
+      if (target.type === 'public' && meMuted) { toast('你已被管理员禁言，暂时不能在公共频道发言。', true); return; }
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
@@ -1623,7 +1749,8 @@
       const fail = (err) => {
         if (err && err.code === 'login_required') toast('登录已失效，请重新登录。', true);
         else if (err && err.code === 'dm_table_missing') toast('私信表未创建，请联系管理员。', true);
-        else toast('发送失败，请稍后重试。', true);
+        else if (err && err.code === 'rls_denied') toast('发送被拒绝（RLS）：可能已被禁言，或登录身份与数据库不一致。', true);
+        else toast('发送失败' + (err && err.status ? '（HTTP ' + err.status + '）' : '') + '，请稍后重试。', true);
       };
       if (target.type === 'dm' && dmUser) chat.sendDM(dmUser.id, text).then(done).catch(fail);
       else chat.send(text).then(done).catch(fail);
@@ -1645,8 +1772,8 @@
       }
     }, 5000);
 
+    loadMembers();
     openPublic();
-    updateComposer();
   }
 
   /* ---------- 档案详情模态 ---------- */

@@ -47,7 +47,7 @@
   <p class="sub">PSYCHE-07 · SUPABASE / CHAT / SESSION CHECK</p>
 
   <p class="hint">
-    这是给开发/运维用的只读自检页。点「运行自检」后会检查：数据库能不能连、公共聊天表 / 私信表在不在、权限对不对、有没有云端登录会话。<br>
+    这是给开发/运维用的只读自检页。点「运行自检」后会检查：数据库能不能连、公共聊天表 / 私信表 / 成员目录在不在、管理字段是否就绪、权限对不对、有没有云端登录会话。<br>
     <b>不会写入任何消息</b>（唯一一次写入探测会在权限正确时被服务端拒绝）。
   </p>
 
@@ -146,6 +146,25 @@
         var rows = [];
         try { rows = JSON.parse(r.text); } catch (e) {}
         return { state: 'pass', detail: 'HTTP 200，前几个账号：' + (Array.isArray(rows) ? rows.map(function (x) { return x.username; }).join(', ') : '?') };
+      });
+    } },
+    { id: 'members', name: '成员目录（成员列表 / 禁言状态）', run: function () {
+      return req('/rest/v1/profiles?select=id,username,minecraft_name,role,level,muted_until&limit=50').then(function (r) {
+        if (r.status === 200) {
+          var rows = [];
+          try { rows = JSON.parse(r.text); } catch (e) {}
+          var n = Array.isArray(rows) ? rows.length : 0;
+          return { state: n > 1 ? 'pass' : 'warn', detail: 'HTTP 200，读到 ' + n + ' 个账号' };
+        }
+        if (r.status === 400) return { state: 'warn', detail: 'HTTP 400：profiles 缺 muted_until 字段，请运行 supabase/moderation.sql（成员列表仍可用）' };
+        return { state: 'fail', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
+      });
+    } },
+    { id: 'moderation', name: '管理功能字段 muted_until', run: function () {
+      return req('/rest/v1/profiles?select=muted_until&limit=1').then(function (r) {
+        if (r.status === 200) return { state: 'pass', detail: 'HTTP 200，禁言字段已就绪' };
+        if (r.status === 400) return { state: 'fail', detail: 'HTTP 400：muted_until 不存在，请运行 supabase/moderation.sql' };
+        return { state: 'warn', detail: 'HTTP ' + r.status + '：' + r.text.slice(0, 120) };
       });
     } },
     { id: 'rls', name: '匿名写入应被拒绝（RLS）', run: function () {

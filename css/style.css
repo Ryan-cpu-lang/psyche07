@@ -1923,3 +1923,49 @@ tbody td { font-size: 13px; }
   .admin-form { flex-direction: column; }
   .admin-form .btn { width: 100%; }
 }
+
+/* ============================================================
+   通讯频道：管理员操作 / 禁言 / 删除
+   ============================================================ */
+.chat-mod { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chat-mod .mini {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  background: rgba(85, 239, 141, 0.04);
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.chat-mod .mini:hover { color: var(--green); border-color: var(--line-strong); }
+.chat-del {
+  margin-left: 6px;
+  border: 1px solid rgba(255, 91, 91, 0.25);
+  background: transparent;
+  color: rgba(255, 91, 91, 0.65);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 1px 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s, border-color 0.15s, background 0.15s;
+}
+.chat-row:hover .chat-del { opacity: 1; }
+.chat-del:hover { color: var(--red); border-color: var(--red); background: rgba(255, 91, 91, 0.1); }
+.member-tag {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--red);
+  border: 1px solid rgba(255, 91, 91, 0.35);
+  padding: 0 4px;
+  letter-spacing: 0.08em;
+}
+.member-btn.muted { opacity: 0.75; }
+.comms-admin { display: flex; flex-direction: column; gap: 4px; }
+.comms-admin[hidden] { display: none; }
+.comms-admin .admin-act { text-align: left; }
+.comms-admin .admin-act.danger:hover { color: var(--red); border-color: rgba(255, 91, 91, 0.5); background: rgba(255, 91, 91, 0.08); }

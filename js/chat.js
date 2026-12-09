@@ -1,12 +1,16 @@
 /* ============================================================
-   内网通讯 · B 区值班频道
+   通讯频道 · 公共大厅 + 用户私信（Supabase）
    ------------------------------------------------------------
-   两种模式：
-   · local  —— 浏览器本地频道（localStorage + BroadcastChannel），无需数据库
-   · cloud  —— 走 Supabase 的 messages 表（需要先跑 supabase/chat.sql）
+   · 公共频道  messages      所有人可读；登录后可发；管理员可删
+   · 用户私信  direct_messages  只有收发双方可读
+   · 成员目录  profiles      匿名可读（用于成员列表 / 等级 / 禁言状态）
 
-   默认 auto：检测到云端登录会话（psyche.login.session.v2）且配置了
-   Supabase 时使用云端，否则自动退回本地频道。
+   设计要点：
+   1. 成员列表始终「匿名 + 带 token」两次拉取后合并，避免某些
+      RLS 策略下登录用户只能读到自己的那一行。
+   2. 私信里的 sender_id 一律用 /auth/v1/user 返回的真实 uid，
+      不再信任本地会话里可能过期的 user.uid；403 时自动重取重试。
+   3. 所有错误都带 status / detail，界面可以显示真正原因。
    ============================================================ */
 (function () {
   'use strict';
@@ -16,6 +20,8 @@
     supabaseUrl: 'https://nxncqhyxjcoyarftnorp.supabase.co',
     supabaseKey: 'sb_publishable_2DYilcVxkEzAZ1xI9yKByg_0awbx_Pp',
     table: 'messages',
+    dmTable: 'direct_messages',
+    profiles: 'profiles',
     channel: 'b-sector',
     pollMs: 5000,
     localKey: 'psyche.chat.local.v1'
@@ -25,6 +31,7 @@
   var bc = null;
   try { if ('BroadcastChannel' in window) bc = new BroadcastChannel(BC_NAME); } catch (e) {}
 
+  /* ---------- 会话 ---------- */
   function readCloudSession() {
     try {
       var raw = localStorage.getItem('psyche.login.session.v2') || sessionStorage.getItem('psyche.login.tmp.v2');
@@ -45,7 +52,13 @@
   function identity() {
     var s = readCloudSession();
     if (s && s.user) {
-      return { id: s.user.id || 'cloud', name: s.user.name || s.user.id || '云端观测员', level: s.user.level || 1 };
+      return {
+        id: s.user.id || s.user.uid || 'cloud',
+        name: s.user.name || s.user.id || '云端观测员',
+        level: s.user.level || 1,
+        role: s.user.role || 'member',
+        uid: s.user.uid || ''
+      };
     }
     return localUser();
   }
@@ -55,29 +68,52 @@
     return !!(CONFIG.supabaseUrl && CONFIG.supabaseKey);
   }
 
-  function cloudHeaders() {
+  function headers(authMode) {
+    var h = { apikey: CONFIG.supabaseKey };
     var s = readCloudSession();
-    var token = (s && s.token) || CONFIG.supabaseKey;
-    return {
-      apikey: CONFIG.supabaseKey,
-      Authorization: 'Bearer ' + token
-    };
+    if (authMode === 'anon' || !s || !s.token) {
+      h.Authorization = 'Bearer ' + CONFIG.supabaseKey;
+    } else {
+      h.Authorization = 'Bearer ' + s.token;
+    }
+    return h;
   }
 
-  function api(path, options) {
+  function baseUrl() { return CONFIG.supabaseUrl.replace(/\/$/, ''); }
+
+  /* 统一请求：抛出的错误带 status / detail，便于界面展示真正原因 */
+  function req(path, options, authMode) {
     options = options || {};
-    var headers = Object.assign({}, cloudHeaders(), options.headers || {});
-    return fetch(CONFIG.supabaseUrl.replace(/\/$/, '') + path, {
+    var h = headers(authMode);
+    if (options.headers) {
+      Object.keys(options.headers).forEach(function (k) { h[k] = options.headers[k]; });
+    }
+    var body = options.body;
+    if (body && typeof body !== 'string') body = JSON.stringify(body);
+    return fetch(baseUrl() + path, {
       method: options.method || 'GET',
-      headers: headers,
-      body: options.body ? JSON.stringify(options.body) : undefined
+      headers: h,
+      body: body
     }).then(function (res) {
-      if (!res.ok) {
-        var err = new Error('cloud request failed: ' + res.status);
-        err.status = res.status;
-        throw err;
-      }
-      return res.json().catch(function () { return null; });
+      return res.text().then(function (text) {
+        var parsed = null;
+        if (text) { try { parsed = JSON.parse(text); } catch (e) { parsed = text; } }
+        if (!res.ok) {
+          var detail = '';
+          if (parsed && typeof parsed === 'object') {
+            detail = parsed.message || parsed.hint || parsed.details || parsed.error_description || '';
+          } else if (typeof parsed === 'string') {
+            detail = parsed;
+          }
+          var err = new Error('HTTP ' + res.status + (detail ? ' · ' + detail : ''));
+          err.status = res.status;
+          err.detail = detail;
+          err.code = (parsed && parsed.code) || (parsed && parsed.error_code) || res.status;
+          throw err;
+        }
+        if (res.status === 204) return null;
+        return parsed;
+      });
     });
   }
 
@@ -110,7 +146,7 @@
         if (Array.isArray(arr) && arr.length) return arr;
       }
     } catch (e) {}
-    var seeded = CHAT_SEED.map(function (m, i) {
+    var seeded = (window.CHAT_SEED || []).map(function (m, i) {
       return { id: 'seed-' + i, kind: m.kind, author: m.author, level: m.level, text: m.text, at: m.at };
     });
     saveLocal(seeded);
@@ -129,28 +165,100 @@
     return msg;
   }
 
-  /* ---------- 私聊（direct_messages） ---------- */
-  var uidCache = null;
+  /* ---------- 身份（uid / 角色） ---------- */
+  var uidCache = null;   // { token, uid }
 
-  function myUid() {
-    if (uidCache) return Promise.resolve(uidCache);
+  /* 用 token 向 Supabase 校验并取真实 uid；网络失败时退回会话里的 uid */
+  function myUid(force) {
     var s = readCloudSession();
-    if (s && s.user && s.user.uid) { uidCache = s.user.uid; return Promise.resolve(uidCache); }
     if (!s || !s.token) return Promise.reject({ code: 'login_required' });
-    return fetch(CONFIG.supabaseUrl.replace(/\/$/, '') + '/auth/v1/user', {
-      headers: { apikey: CONFIG.supabaseKey, Authorization: 'Bearer ' + s.token }
-    }).then(function (res) {
-      if (!res.ok) throw { code: 'login_required' };
-      return res.json();
-    }).then(function (u) {
-      uidCache = u.id;
-      return uidCache;
-    }).catch(function () { throw { code: 'login_required' }; });
+    if (!force && uidCache && uidCache.token === s.token) return Promise.resolve(uidCache.uid);
+    return req('/auth/v1/user', {}, 'token').then(function (u) {
+      if (!u || !u.id) throw { code: 'login_required' };
+      uidCache = { token: s.token, uid: u.id };
+      return u.id;
+    }).catch(function () {
+      if (s.user && s.user.uid) {
+        uidCache = { token: s.token, uid: s.user.uid };
+        return s.user.uid;
+      }
+      throw { code: 'login_required' };
+    });
   }
 
+  function myRole() {
+    return myUid().then(function (uid) {
+      function query(cols) {
+        return req('/rest/v1/' + CONFIG.profiles + '?select=' + cols + '&id=eq.' + encodeURIComponent(uid), {}, 'token');
+      }
+      return query('id,role,level,muted_until')
+        .catch(function () { return query('id,role,level'); })
+        .then(function (rows) {
+          var r = rows && rows[0];
+          var muted = false;
+          if (r && r.muted_until) {
+            var t = new Date(r.muted_until).getTime();
+            muted = !isNaN(t) && t > Date.now();
+          }
+          return {
+            uid: uid,
+            role: (r && r.role) || 'member',
+            level: Number(r && r.level) || 1,
+            muted: muted
+          };
+        });
+    });
+  }
+
+  /* ---------- 成员目录 ---------- */
+  function profilesPath(withMute) {
+    return '/rest/v1/' + CONFIG.profiles +
+      '?select=id,username,minecraft_name,role,level' + (withMute ? ',muted_until' : '') +
+      '&order=username.asc&limit=200';
+  }
+
+  /* 先尝试带 muted_until 查询（管理功能 SQL 跑过才有），失败则退回基础字段 */
+  function fetchProfiles(authMode) {
+    return req(profilesPath(true), {}, authMode).catch(function () {
+      return req(profilesPath(false), {}, authMode);
+    });
+  }
+
+  function members() {
+    var withToken = fetchProfiles('token').catch(function () { return []; });
+    var withAnon = fetchProfiles('anon').catch(function () { return []; });
+    return Promise.all([withToken, withAnon]).then(function (parts) {
+      var map = {}, order = [];
+      parts.forEach(function (rows) {
+        (rows || []).forEach(function (r) {
+          if (!r || !r.id) return;
+          if (!map[r.id]) {
+            map[r.id] = r;
+            order.push(r.id);
+          } else if (map[r.id].muted_until === undefined && r.muted_until !== undefined) {
+            map[r.id].muted_until = r.muted_until;
+          }
+        });
+      });
+      return order.map(function (id) {
+        var r = map[id];
+        return {
+          id: r.id,
+          name: r.minecraft_name || r.username || '未知观测员',
+          username: r.username || '',
+          role: r.role || 'member',
+          level: Number(r.level) || 1,
+          mutedUntil: r.muted_until || null
+        };
+      });
+    });
+  }
+
+  /* ---------- 私信 ---------- */
   function normalizeDM(row, me) {
     return {
       id: 'dm-' + row.id,
+      rawId: row.id,
       kind: 'msg',
       author: row.sender_id === me ? '我' : (row.sender_name || '对方'),
       level: 1,
@@ -158,6 +266,17 @@
       at: row.created_at,
       own: row.sender_id === me
     };
+  }
+
+  function dmError(err) {
+    if (!err) return { code: 'dm_failed' };
+    if (err.code === 'login_required') return { code: 'login_required' };
+    if (err.status === 404) return { code: 'dm_table_missing', status: 404 };
+    if (err.status === 401) return { code: 'login_required', status: 401 };
+    if (err.status === 403 || err.code === '42501') {
+      return { code: 'rls_denied', status: err.status || 403, detail: err.detail || '' };
+    }
+    return { code: 'dm_failed', status: err.status, detail: err.detail || '' };
   }
 
   /* ---------- 对外接口 ---------- */
@@ -169,16 +288,22 @@
     listeners.forEach(function (fn) { try { fn(events); } catch (e) {} });
   }
 
+  function modError(err) {
+    if (err && (err.status === 403 || err.code === '42501')) return { code: 'not_admin', status: 403 };
+    return { code: 'mod_failed', status: err && err.status, detail: err && err.detail };
+  }
+
   var Chat = {
     config: CONFIG,
     identity: identity,
     timeText: timeText,
     mode: function () { return effectiveMode; },
 
+    /* 公共频道 */
     load: function () {
       if (effectiveMode === 'cloud') {
-        return api('/rest/v1/' + CONFIG.table +
-          '?select=*&channel=eq.' + encodeURIComponent(CONFIG.channel) + '&order=created_at.asc&limit=100')
+        return req('/rest/v1/' + CONFIG.table +
+          '?select=*&channel=eq.' + encodeURIComponent(CONFIG.channel) + '&order=created_at.asc&limit=200')
           .then(function (rows) {
             return { mode: 'cloud', messages: (rows || []).map(normalize) };
           })
@@ -198,7 +323,7 @@
       if (effectiveMode === 'cloud') {
         var sess = readCloudSession();
         if (!sess || !sess.token) return Promise.reject({ code: 'login_required' });
-        return api('/rest/v1/' + CONFIG.table, {
+        return req('/rest/v1/' + CONFIG.table, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
           body: { channel: CONFIG.channel, author: me.name, level: me.level, content: content }
@@ -206,7 +331,10 @@
           var row = rows && rows[0];
           return { mode: 'cloud', message: normalize(row || { author: me.name, level: me.level, content: content, created_at: Date.now() }) };
         }).catch(function (err) {
-          throw { code: 'cloud_failed', status: err.status, message: '云端频道不可用，已切换到本地频道。' };
+          if (err && (err.status === 401 || err.status === 403 || err.code === '42501')) {
+            throw { code: 'rls_denied', status: err.status, detail: err.detail || '' };
+          }
+          throw { code: 'cloud_failed', status: err && err.status, message: '云端频道不可用。' };
         });
       }
 
@@ -227,47 +355,84 @@
       return !!(s && s.token);
     },
 
-    members: function () {
-      return api('/rest/v1/profiles?select=id,username,minecraft_name&order=username.asc&limit=100')
-        .then(function (rows) {
-          return (rows || []).map(function (r) {
-            return { id: r.id, name: r.minecraft_name || r.username || '未知观测员', username: r.username || '' };
-          });
-        });
-    },
+    /* 成员 / 身份 */
+    members: members,
+    myUid: myUid,
+    myRole: myRole,
 
+    /* 私信 */
     loadDM: function (otherId) {
       return myUid().then(function (me) {
-        var q = '/rest/v1/direct_messages?select=*&or=(and(sender_id.eq.' + me + ',recipient_id.eq.' + otherId + '),and(sender_id.eq.' + otherId + ',recipient_id.eq.' + me + '))&order=created_at.asc&limit=300';
-        return api(q).then(function (rows) {
+        var uid = encodeURIComponent(me);
+        var other = encodeURIComponent(otherId);
+        var q = '/rest/v1/' + CONFIG.dmTable + '?select=*&or=(and(sender_id.eq.' + uid +
+          ',recipient_id.eq.' + other + '),and(sender_id.eq.' + other + ',recipient_id.eq.' + uid +
+          '))&order=created_at.asc&limit=300';
+        return req(q).then(function (rows) {
           return { mode: 'cloud', messages: (rows || []).map(function (r) { return normalizeDM(r, me); }) };
         });
-      }).catch(function (err) {
-        if (err && (err.code === 'login_required' || err.status === 401 || err.status === 403)) {
-          throw { code: 'login_required' };
-        }
-        throw { code: 'dm_table_missing' };
-      });
+      }).catch(function (err) { throw dmError(err); });
     },
 
     sendDM: function (otherId, text) {
       var content = String(text || '').trim().slice(0, 500);
       if (!content) return Promise.reject({ code: 'empty' });
       var me = identity();
-      return myUid().then(function (uid) {
-        return api('/rest/v1/direct_messages', {
+
+      function attempt(uid) {
+        return req('/rest/v1/' + CONFIG.dmTable, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
           body: { sender_id: uid, recipient_id: otherId, sender_name: me.name, content: content }
         }).then(function (rows) {
-          return { mode: 'cloud', message: normalizeDM(rows && rows[0] || { id: Date.now(), sender_id: uid, sender_name: me.name, content: content, created_at: Date.now() }, uid) };
+          return {
+            mode: 'cloud',
+            message: normalizeDM(rows && rows[0] || {
+              id: Date.now(), sender_id: uid, sender_name: me.name, content: content, created_at: Date.now()
+            }, uid)
+          };
         });
-      }).catch(function (err) {
-        if (err && (err.code === 'login_required' || err.status === 401 || err.status === 403)) {
-          throw { code: 'login_required' };
+      }
+
+      return myUid().then(attempt).catch(function (err) {
+        /* 403 常见原因：本地缓存的 uid 与 token 对应的 uid 不一致，重取一次再试 */
+        if (err && (err.status === 401 || err.status === 403)) {
+          return myUid(true).then(attempt);
         }
-        throw { code: 'dm_table_missing', message: '私信表尚未创建，请先运行 supabase/direct-messages.sql' };
-      });
+        throw err;
+      }).catch(function (err) { throw dmError(err); });
+    },
+
+    /* 管理员：删除单条公共消息 */
+    deleteMessage: function (id) {
+      return req('/rest/v1/' + CONFIG.table + '?id=eq.' + encodeURIComponent(id), {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' }
+      }).then(function () { return true; }).catch(function (err) { throw modError(err); });
+    },
+
+    /* 管理员：清空公共频道 */
+    clearChannel: function () {
+      return req('/rest/v1/' + CONFIG.table + '?channel=eq.' + encodeURIComponent(CONFIG.channel), {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' }
+      }).then(function () { return true; }).catch(function (err) { throw modError(err); });
+    },
+
+    /* 管理员：禁言 / 解除禁言（until 为 ISO 时间，null = 解除） */
+    setMute: function (uid, until) {
+      return req('/rest/v1/' + CONFIG.profiles + '?id=eq.' + encodeURIComponent(uid), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body: { muted_until: until }
+      }).then(function (rows) { return (rows && rows[0]) || null; })
+        .catch(function (err) { throw modError(err); });
+    },
+
+    isMuted: function (member) {
+      if (!member || !member.mutedUntil) return false;
+      var t = new Date(member.mutedUntil).getTime();
+      return !isNaN(t) && t > Date.now();
     },
 
     pushLocal: pushLocal,
@@ -278,8 +443,8 @@
       if (!pollTimer) {
         pollTimer = setInterval(function () {
           if (effectiveMode !== 'cloud') return;
-          api('/rest/v1/' + CONFIG.table +
-            '?select=*&channel=eq.' + encodeURIComponent(CONFIG.channel) + '&order=created_at.asc&limit=100')
+          req('/rest/v1/' + CONFIG.table +
+            '?select=*&channel=eq.' + encodeURIComponent(CONFIG.channel) + '&order=created_at.asc&limit=200')
             .then(function (rows) { emit({ type: 'sync', messages: (rows || []).map(normalize) }); })
             .catch(function () {});
         }, CONFIG.pollMs);
