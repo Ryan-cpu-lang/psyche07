@@ -39,6 +39,7 @@
 - **管理员**有两条生效路径：
   1. 数据库里 `role = 'admin'` 的账号，登录后自动视为 Lv.100、解除全部限制；
   2. 「API KEY 解锁」：侧栏底部「管理员核验」→ `#/admin` 输入密钥。解锁后等级视为 100，全部封存解除，状态存在本浏览器 localStorage。
+- 两种管理员身份在公共频道和私信中都会显示为 **Lv.100**。API KEY 解锁只保存在本浏览器；若要让对方也看到你私信里的 Lv.100，需要执行 `supabase/dm-sender-level.sql`（未执行仍可正常聊天，对方会按你的数据库等级显示）。
 - 两个管理员的授予 SQL：`supabase/admin-accounts.sql`（把两个账号升级为 `admin` / Lv.100）。
 - API KEY 不写进仓库和分享包，由站长单独保管（见项目根目录的 `管理员密钥-勿外传.txt`）。
 
@@ -97,6 +98,7 @@ var CONFIG = {
 1. [`supabase/chat.sql`](supabase/chat.sql) —— 公共频道 `messages`（所有人可读、登录用户可发）
 2. [`supabase/direct-messages.sql`](supabase/direct-messages.sql) —— 私信 `direct_messages`（只能看自己参与的会话，只能以自己身份发）
 3. [`supabase/moderation.sql`](supabase/moderation.sql) —— 管理功能：给 `profiles` 加 `muted_until`（禁言），管理员可删消息、可禁言
+4. [`supabase/dm-sender-level.sql`](supabase/dm-sender-level.sql) —— 私信保存发送时显示等级 `sender_level`（API KEY 解锁的管理员发私信后，对方也能看到 Lv.100；可随时补跑）
 
 执行完刷新页面：右上角显示「实时 · 云端」，访客可读、登录后可发言和私信。
 自检页 `自检.html` 会把这几张表和字段分别检查一遍；没跑 `moderation.sql` 时管理功能不可用，但聊天本身不受影响。

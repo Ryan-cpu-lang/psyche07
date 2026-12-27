@@ -4,6 +4,7 @@ create table if not exists public.direct_messages (
   sender_id uuid not null references auth.users (id) on delete cascade,
   recipient_id uuid not null references auth.users (id) on delete cascade,
   sender_name text not null default '',
+  sender_level smallint not null default 1 check (sender_level between 1 and 100),
   content text not null check (char_length(content) between 1 and 500),
   created_at timestamptz not null default now(),
   read_at timestamptz

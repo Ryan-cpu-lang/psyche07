@@ -39,11 +39,29 @@
     } catch (e) { return null; }
   }
 
+  /* 与 app.js 的 userLevel() 对齐：API KEY 解锁或数据库 admin，聊天等级都按 Lv100 */
+  function adminOverride() {
+    try { return localStorage.getItem('psyche.admin.v1') === '1'; } catch (e) { return false; }
+  }
+  function cleanLevel(v) {
+    var n = Math.round(Number(v) || 1);
+    return Math.max(1, Math.min(100, n));
+  }
+  function ownLevel(level, role) {
+    if (role === 'admin' || adminOverride()) return 100;
+    return cleanLevel(level);
+  }
+  function profileLevel(u) {
+    if (!u) return 1;
+    if (u.role === 'admin') return 100;
+    return cleanLevel(u.level);
+  }
+
   function localUser() {
     try {
       if (window.Auth && Auth.current()) {
         var a = Auth.current();
-        return { id: a.id, name: a.name || a.id, level: a.level || 1 };
+        return { id: a.id, name: a.name || a.id, level: ownLevel(a.level, a.role), role: a.role || 'member' };
       }
     } catch (e) {}
     return { id: 'guest', name: '访客终端', level: 1 };
@@ -52,11 +70,12 @@
   function identity() {
     var s = readCloudSession();
     if (s && s.user) {
+      var role = s.user.role || 'member';
       return {
         id: s.user.id || s.user.uid || 'cloud',
         name: s.user.name || s.user.id || '云端观测员',
-        level: s.user.level || 1,
-        role: s.user.role || 'member',
+        level: ownLevel(s.user.level, role),
+        role: role,
         uid: s.user.uid || ''
       };
     }
@@ -255,16 +274,20 @@
   }
 
   /* ---------- 私信 ---------- */
-  /* direct_messages 不存等级；渲染时按 profiles.level 取发送者当前等级 */
+  /* 旧表没有 sender_level 时按 profiles.level 兜底；新表 / 迁移后存发送时的显示等级 */
   function normalizeDM(row, me, levels) {
     var own = row.sender_id === me;
+    var stored = Number(row.sender_level) || 0;
     var lv = 1;
-    if (levels && levels[row.sender_id] != null) {
-      lv = Number(levels[row.sender_id]) || 1;
-    } else if (row.sender_level != null) {
-      lv = Number(row.sender_level) || 1;
-    } else if (own) {
-      lv = Number(identity().level) || 1;
+    if (own) {
+      /* 自己：始终取当前有效等级（API KEY 解锁也按 100），并保留已存的管理员发送等级 */
+      lv = Math.max(stored, Number(identity().level) || 1);
+    } else if (stored > 1) {
+      lv = cleanLevel(stored);
+    } else if (levels && levels[row.sender_id] != null) {
+      lv = cleanLevel(levels[row.sender_id]);
+    } else if (stored) {
+      lv = stored;
     }
     return {
       id: 'dm-' + row.id,
@@ -282,7 +305,7 @@
   function levelLookup() {
     return members().catch(function () { return []; }).then(function (list) {
       var map = {};
-      (list || []).forEach(function (u) { map[u.id] = Number(u.level) || 1; });
+      (list || []).forEach(function (u) { map[u.id] = profileLevel(u); });
       var me = identity();
       if (me && me.uid && map[me.uid] == null) map[me.uid] = Number(me.level) || 1;
       return map;
@@ -403,10 +426,22 @@
       var me = identity();
 
       function attempt(uid) {
-        return req('/rest/v1/' + CONFIG.dmTable, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
-          body: { sender_id: uid, recipient_id: otherId, sender_name: me.name, content: content }
+        var payload = { sender_id: uid, recipient_id: otherId, sender_name: me.name, content: content, sender_level: me.level };
+        function post(body) {
+          return req('/rest/v1/' + CONFIG.dmTable, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+            body: body
+          });
+        }
+        /* 还没跑 dm-sender-level.sql 时列不存在：自动降级，不影响发送 */
+        return post(payload).catch(function (err) {
+          if (err && err.status === 400 && /sender_level|schema cache/i.test((err.detail || '') + ' ' + (err.message || ''))) {
+            var fallback = {};
+            Object.keys(payload).forEach(function (k) { if (k !== 'sender_level') fallback[k] = payload[k]; });
+            return post(fallback);
+          }
+          throw err;
         }).then(function (rows) {
           return {
             mode: 'cloud',
