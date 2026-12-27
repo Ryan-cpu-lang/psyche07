@@ -255,17 +255,38 @@
   }
 
   /* ---------- 私信 ---------- */
-  function normalizeDM(row, me) {
+  /* direct_messages 不存等级；渲染时按 profiles.level 取发送者当前等级 */
+  function normalizeDM(row, me, levels) {
+    var own = row.sender_id === me;
+    var lv = 1;
+    if (levels && levels[row.sender_id] != null) {
+      lv = Number(levels[row.sender_id]) || 1;
+    } else if (row.sender_level != null) {
+      lv = Number(row.sender_level) || 1;
+    } else if (own) {
+      lv = Number(identity().level) || 1;
+    }
     return {
       id: 'dm-' + row.id,
       rawId: row.id,
       kind: 'msg',
-      author: row.sender_id === me ? '我' : (row.sender_name || '对方'),
-      level: 1,
+      author: own ? '我' : (row.sender_name || '对方'),
+      level: lv,
       text: row.content,
       at: row.created_at,
-      own: row.sender_id === me
+      own: own
     };
+  }
+
+  /* uid -> level 映射；profiles 读不到时返回空表，不影响私信本身 */
+  function levelLookup() {
+    return members().catch(function () { return []; }).then(function (list) {
+      var map = {};
+      (list || []).forEach(function (u) { map[u.id] = Number(u.level) || 1; });
+      var me = identity();
+      if (me && me.uid && map[me.uid] == null) map[me.uid] = Number(me.level) || 1;
+      return map;
+    });
   }
 
   function dmError(err) {
@@ -369,7 +390,9 @@
           ',recipient_id.eq.' + other + '),and(sender_id.eq.' + other + ',recipient_id.eq.' + uid +
           '))&order=created_at.asc&limit=300';
         return req(q).then(function (rows) {
-          return { mode: 'cloud', messages: (rows || []).map(function (r) { return normalizeDM(r, me); }) };
+          return levelLookup().then(function (levels) {
+            return { mode: 'cloud', messages: (rows || []).map(function (r) { return normalizeDM(r, me, levels); }) };
+          });
         });
       }).catch(function (err) { throw dmError(err); });
     },
@@ -389,7 +412,7 @@
             mode: 'cloud',
             message: normalizeDM(rows && rows[0] || {
               id: Date.now(), sender_id: uid, sender_name: me.name, content: content, created_at: Date.now()
-            }, uid)
+            }, uid, (function () { var m = {}; m[uid] = Number(me.level) || 1; return m; })())
           };
         });
       }
