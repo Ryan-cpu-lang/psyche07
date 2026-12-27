@@ -216,6 +216,41 @@
       }).catch(function () { return Auth.current(); });
     },
 
+    /* 任务奖励结算后，把最新等级写回本地会话，顶部等级与封存权限立即生效 */
+    setLevel: function (level) {
+      var lv = Math.max(1, Math.min(100, Math.round(Number(level) || 1)));
+      function applyTo(sess) {
+        if (!sess || !sess.user) return false;
+        sess.user.level = (sess.user.role === 'admin' || sess.user.isAdmin) ? 100 : lv;
+        return true;
+      }
+      var cloud = readCloudSession();
+      if (cloud && cloud.user) {
+        applyTo(cloud);
+        var slot = cloudSlot();
+        if (slot) {
+          try {
+            var cur = JSON.parse(slot.store.getItem(slot.key)) || cloud;
+            cur.user = cloud.user;
+            slot.store.setItem(slot.key, JSON.stringify(cur));
+          } catch (e) {}
+        }
+      }
+      var localSlots = [
+        { store: localStorage, key: SESSION_LOCAL },
+        { store: sessionStorage, key: SESSION_TEMP }
+      ];
+      localSlots.forEach(function (s) {
+        try {
+          var raw = s.store.getItem(s.key);
+          if (!raw) return;
+          var sess = JSON.parse(raw);
+          if (applyTo(sess)) s.store.setItem(s.key, JSON.stringify(sess));
+        } catch (e) {}
+      });
+      return lv;
+    },
+
     setSession: function (user, token, remember) {
       var payload = JSON.stringify({ user: user, token: token || 'local.', at: Date.now() });
       try {

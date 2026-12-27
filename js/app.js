@@ -16,6 +16,7 @@
 
   const NAILS = [
     { path: '/overview', label: '总览态势', glyph: '◈' },
+    { path: '/tasks', label: '任务成长', glyph: '▲' },
     { path: '/cases', label: '病例档案', glyph: '▤' },
     { path: '/spectrum', label: '症状图谱', glyph: '◉' },
     { path: '/logs', label: '观测日志', glyph: '≋' },
@@ -34,6 +35,8 @@
     audio: null,
     audioOn: false,
     entered: false,
+    tasksBooted: false,
+    loginRecorded: false,
     chatUnsub: null,
     chatTimer: null,
     chatPoll: null
@@ -43,7 +46,7 @@
   const CLOUD_ONLY = !(location.protocol === 'file:' ||
     location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '');
   /* 登录页也带版本号，避免更新后浏览器仍用缓存里的旧 login.html（版本与 index.html 资源参数保持一致） */
-  const LOGIN_PAGE = 'login.html?v=20261227c';
+  const LOGIN_PAGE = 'login.html?v=20261227d';
 
   /* ---------- 等级 / 管理员 ---------- */
   /* 只保存密钥的 SHA-256 哈希，源码里不存在明文密钥 */
@@ -332,6 +335,8 @@
     updateUserChip();
     state.entered = false;
     state._enteredOnce = false;
+    state.tasksBooted = false;
+    state.loginRecorded = false;
     try { sessionStorage.removeItem('psyche.next'); } catch (e) {}
     if (wasCloud) {
       window.location.href = LOGIN_PAGE;
@@ -410,6 +415,7 @@
     if (window.Auth && Auth.refreshProfile) {
       Auth.refreshProfile().then((u) => {
         updateUserChip();
+        if (state.tasksBooted && window.PsycheTasks) PsycheTasks.refresh().catch(() => {});
         if (!u) return;
         if ((u.level + ':' + u.role + ':' + u.name) !== beforeKey) route();
       }).catch(() => {});
@@ -426,6 +432,7 @@
   function afterEnter() {
     if (state._enteredOnce) return;
     state._enteredOnce = true;
+    startTasksForUser();
     setTimeout(() => toast('你的访问已写入 B 区观测日志。', true), 5200);
     setTimeout(() => toast('提示：你可以按 ESC 关闭任何档案。'), 14000);
     scheduleWhisper();
@@ -776,6 +783,7 @@
       location.hash = '#' + target;
       route();
       afterEnter();
+      startTasksForUser();
       toast(isNew ? '登记完成。你的档案已建立。' : '欢迎回来，' + (user.name || user.id));
     }, 1500);
   }
@@ -845,6 +853,7 @@
     $('#main').scrollTop = 0;
     view.mount && view.mount(box);
     if (m) openCase(decodeURIComponent(m[1]));
+    if (window.Auth && Auth.current() && !state.tasksBooted) startTasksForUser();
     if (!state._enteredOnce) afterEnter();
   }
 
@@ -868,8 +877,16 @@
             <div class="duty-strip-info">
               <span class="k">DUTY CHECK-IN · 值班签到</span>
               <b id="checkinStreak">连续 0 天 · 今日未签到</b>
+              <div class="duty-exp">
+                <span class="duty-lv" id="dutyLevel">Lv.1</span>
+                <div class="bar"><i id="dutyExpBar" style="width:0%"></i></div>
+                <span class="duty-exp-text" id="dutyExpText">读取经验中…</span>
+              </div>
             </div>
-            <button class="btn tiny" id="checkinBtn" type="button">值班签到</button>
+            <div class="duty-strip-actions">
+              <a class="btn tiny ghost" href="#/tasks">任务中心</a>
+              <button class="btn tiny" id="checkinBtn" type="button">值班签到</button>
+            </div>
           </div>
           <div class="stat-grid">
             ${stats.map((s) => `
@@ -967,6 +984,30 @@
         $$('[data-case]', root).forEach((tr) => tr.addEventListener('click', () => openCase(tr.dataset.case)));
         const mini = $('#miniLog');
         if (mini) mini.scrollTop = 0;
+      }
+    },
+
+    /* ---------- 视图：任务成长 ---------- */
+    '/tasks': {
+      html() {
+        return `
+          <div class="page-head">
+            <h2><span class="bracket">[</span> 任务成长 <span class="bracket">]</span></h2>
+            <p>DUTY MISSIONS · OBSERVATION EXP · LEVEL UP</p>
+          </div>
+          <div class="panel task-hero" id="taskHero"></div>
+          <div class="panel task-board">
+            <div class="panel-head">
+              <span class="panel-title">每日任务</span>
+              <span class="panel-sub" id="taskMode">同步中…</span>
+            </div>
+            <div class="task-list" id="taskList"></div>
+          </div>
+          <p class="task-foot">任务奖励每日 0 点刷新；每 100 经验提升 1 级，等级只升不降。管理员手工设定的高等级不会被任务折算覆盖。若云端尚未安装任务函数，进度会暂存在本机浏览器，安装后重新从云端累计。</p>`;
+      },
+      mount() {
+        ensureTasks();
+        renderTasksView();
       }
     },
 
@@ -1399,28 +1440,156 @@
   function saveCheckin(info) {
     try { localStorage.setItem('psyche.checkin.v1', JSON.stringify(info)); } catch (e) {}
   }
+
+  /* ---------- 任务成长 / 观测经验 / 等级 ---------- */
+  function ensureTasks() {
+    const T = window.PsycheTasks;
+    if (!T) return null;
+    if (!state.tasksBound) {
+      state.tasksBound = true;
+      T.subscribe((evt) => {
+        updateUserChip();
+        if (evt.type === 'reward') onTaskReward(evt);
+        if (evt.type === 'reward' || evt.type === 'change') {
+          renderCheckin();
+          renderDutyExp();
+          if (currentPath() === '/tasks') renderTasksView();
+        }
+      });
+    }
+    return T;
+  }
+
+  function taskLabel(action) {
+    const list = window.PsycheTasks ? PsycheTasks.tasks() : [];
+    const hit = list.find((x) => x.key === action);
+    return hit ? hit.label : action;
+  }
+
+  function onTaskReward(evt) {
+    if (!evt || evt.reason) return;
+    const label = taskLabel(evt.action);
+    if (evt.limit) { toast(`今日「${label}」已达上限，明天再来。`); return; }
+    if (evt.duplicate) {
+      if (evt.action === 'signin') toast('今日已签到，明日再来。');
+      return;
+    }
+    if (!(evt.gained > 0)) return;
+    if (evt.upgraded) {
+      toast(`等级提升！Lv.${evt.prevLevel} → Lv.${evt.level} · ${label} +${evt.gained} 经验`);
+      showWhisper(`权限等级已提升至 Lv.${evt.level}。`);
+      return;
+    }
+    if (evt.action === 'signin') {
+      toast(`签到成功 · 连续 ${evt.streak || 1} 天 · 经验 +${evt.gained}`);
+    } else if (evt.action === 'login') {
+      toast(`每日登录 · 经验 +${evt.gained}`);
+    } else {
+      toast(`任务完成 · ${label} +${evt.gained} 经验`);
+    }
+  }
+
+  function startTasksForUser() {
+    const T = ensureTasks();
+    if (!T || !window.Auth || !Auth.current()) return Promise.resolve(null);
+    if (!state.tasksBooted) {
+      state.tasksBooted = true;
+      T.refresh().then(() => {
+        if (!state.loginRecorded && Auth.current()) {
+          state.loginRecorded = true;
+          return T.record('login', '');
+        }
+      }).catch(() => { state.tasksBooted = false; });
+    }
+    return Promise.resolve(T.state());
+  }
+
+  function taskRecord(action, ref) {
+    if (!window.PsycheTasks || !window.Auth || !Auth.current()) return;
+    try { PsycheTasks.record(action, ref).catch(() => {}); } catch (e) {}
+  }
+
+  function taskDone(T, t) {
+    return T.todayCount(t.key) >= (t.daily || 1);
+  }
+
+  function renderDutyExp() {
+    const lvEl = $('#dutyLevel');
+    const bar = $('#dutyExpBar');
+    const txt = $('#dutyExpText');
+    if (!lvEl && !bar && !txt) return;
+    const T = window.PsycheTasks;
+    const owner = isAdmin();
+    const st = T ? T.state() : { exp: 0, loaded: false };
+    const p = T ? T.progress() : { level: userLevel(), pct: 0, remaining: 100, next: userLevel() < 100 ? userLevel() + 1 : null };
+    const lv = owner ? 100 : (T && st.loaded ? p.level : userLevel());
+    if (lvEl) lvEl.textContent = 'Lv.' + lv + (owner ? ' · 管理员' : '');
+    if (bar) bar.style.width = (owner ? 100 : p.pct) + '%';
+    if (txt) {
+      if (owner) txt.textContent = `管理员权限 · 累计 ${st.exp || 0} EXP`;
+      else if (!T || !st.loaded) txt.textContent = '读取经验中…';
+      else if (lv >= 100) txt.textContent = `满级 · 累计 ${st.exp || 0} EXP`;
+      else txt.textContent = `累计 ${st.exp || 0} EXP · 距 Lv.${p.next} 还需 ${p.remaining} EXP`;
+    }
+  }
+
   function renderCheckin() {
     const label = $('#checkinStreak');
     const btn = $('#checkinBtn');
     if (!label || !btn) return;
+    const T = window.PsycheTasks;
     const info = checkinInfo();
     const today = todayKey();
-    if (!info) {
-      label.textContent = '连续 0 天 · 今日未签到';
-      btn.textContent = '值班签到';
-      return;
+    let done = !!(info && info.last === today);
+    if (T && T.state().loaded) done = done || T.todayCount('signin') > 0;
+    let streak = (info && info.streak) || 0;
+    if (done && (!info || info.last !== today)) {
+      streak = Math.max(1, streak);
+      saveCheckin({ last: today, streak: streak, total: (info && info.total) || 1 });
     }
-    const done = info.last === today;
-    label.textContent = `连续 ${info.streak} 天 · ${done ? '今日已签到' : '今日未签到'}`;
+    label.textContent = `连续 ${streak} 天 · ${done ? '今日已签到' : '今日未签到'}`;
     btn.textContent = done ? '今日已签到' : '值班签到';
     btn.disabled = done;
   }
 
+  function doSignin(btnArg) {
+    const T = ensureTasks();
+    if (!T) return;
+    if (!window.Auth || !Auth.current()) { toast('请先登录后再签到。'); return; }
+    const btn = btnArg || $('#checkinBtn');
+    if (btn && btn.disabled) return;
+    if (btn) { btn.disabled = true; btn.textContent = '签到中…'; }
+    T.record('signin', '').then((res) => {
+      if (res && res.ok && res.gained > 0) {
+        const info = checkinInfo() || { total: 0 };
+        saveCheckin({ last: todayKey(), streak: res.streak || 1, total: (info.total || 0) + 1 });
+        showWhisper('签到记录已写入值班日志。');
+      } else if (res && res.ok) {
+        const info = checkinInfo() || { streak: 1, total: 0 };
+        saveCheckin({ last: todayKey(), streak: res.streak || info.streak || 1, total: info.total || 1 });
+      } else if (!res || !res.ok) {
+        if (res && res.reason === 'login_required') toast('登录状态已失效，请重新登录。', true);
+        else if (res && res.reason === 'network') toast('签到失败：网络不可用，请稍后重试。', true);
+        else toast('签到失败，请稍后重试。', true);
+      }
+      renderCheckin();
+      renderDutyExp();
+      if (currentPath() === '/tasks') renderTasksView();
+    }).catch(() => {
+      toast('签到失败，请稍后重试。', true);
+      renderCheckin();
+      renderDutyExp();
+    });
+  }
+
   function initCheckin() {
     renderCheckin();
+    renderDutyExp();
     const btn = $('#checkinBtn');
     if (!btn) return;
     btn.addEventListener('click', () => {
+      if (window.PsycheTasks) { doSignin(btn); return; }
+      /* 兼容旧缓存：任务模块未加载时退回本地签到 */
       const info = checkinInfo();
       const today = todayKey();
       if (info && info.last === today) {
@@ -1433,6 +1602,97 @@
       toast(`签到成功 · 连续 ${streak} 天 · 观测积分 +${10 + streak * 2}`);
       showWhisper('签到记录已写入值班日志。');
     });
+  }
+
+  function renderTasksView() {
+    const hero = $('#taskHero');
+    const list = $('#taskList');
+    if (!hero || !list) return;
+    const T = window.PsycheTasks;
+    if (!T) {
+      hero.innerHTML = '<div class="empty-state">任务模块未加载，请按 Ctrl+F5 强制刷新页面。</div>';
+      list.innerHTML = '';
+      return;
+    }
+    const st = T.state();
+    const p = T.progress();
+    const tasks = T.tasks();
+    const owner = isAdmin();
+    const lv = owner ? 100 : (st.loaded ? p.level : userLevel());
+    const pct = owner ? 100 : p.pct;
+    const doneCount = tasks.filter((t) => taskDone(T, t)).length;
+    let progressLine;
+    if (owner) progressLine = `管理员权限 · 全部调阅限制已解除 · 累计 ${st.exp || 0} EXP`;
+    else if (!st.loaded) progressLine = '正在读取任务进度…';
+    else if (lv >= 100) progressLine = `已达最高等级 Lv.100 · 累计 ${st.exp || 0} EXP`;
+    else progressLine = `累计 ${st.exp || 0} EXP · 距离 Lv.${p.next} 还需 ${p.remaining} 经验`;
+    const sourceText = st.source === 'cloud'
+      ? '云端结算 · 已同步到账号'
+      : '本机存储 · 云端任务函数未就绪，进度暂存于此浏览器';
+    const inLevelText = owner
+      ? 'ADMIN'
+      : (lv >= 100 ? '100 / 100' : (st.exp < (p.level - 1) * 100 ? `还需 ${p.remaining} EXP` : `${p.inLevel} / ${p.need} EXP`));
+
+    hero.innerHTML = `
+      <div class="task-hero-top">
+        <div class="task-level">
+          <span class="task-k">CURRENT CLEARANCE</span>
+          <div class="task-lv">Lv.${lv}${owner ? '<small>ADMIN</small>' : ''}</div>
+          <p class="task-level-note">${esc(progressLine)}</p>
+        </div>
+        <div class="task-hero-stats">
+          <div class="task-hero-stat"><span>累计经验</span><b>${st.exp || 0} <small>EXP</small></b></div>
+          <div class="task-hero-stat"><span>今日获得</span><b>+${st.todayPoints || 0} <small>EXP</small></b></div>
+          <div class="task-hero-stat"><span>今日任务</span><b>${doneCount} <small>/ ${tasks.length}</small></b></div>
+        </div>
+      </div>
+      <div class="task-progress">
+        <div class="bar task-bar"><i style="width:${pct}%"></i></div>
+        <div class="task-progress-meta">
+          <span>${owner ? '管理员 · 不受等级限制' : (lv >= 100 ? 'MAX LEVEL' : `Lv.${p.level} → Lv.${p.next}`)}</span>
+          <span>${inLevelText}</span>
+        </div>
+      </div>
+      <div class="task-source"><span class="led"></span>${sourceText}</div>`;
+
+    const modeEl = $('#taskMode');
+    if (modeEl) modeEl.textContent = st.loaded ? (st.source === 'cloud' ? '云端结算' : '本机暂存') : '同步中…';
+
+    if (!st.loaded) {
+      list.innerHTML = '<div class="empty-state">正在同步任务进度…</div>';
+      return;
+    }
+
+    list.innerHTML = tasks.map((t) => {
+      const count = T.todayCount(t.key);
+      const done = taskDone(T, t);
+      const reward = t.key === 'signin' ? `+${t.points}~30 EXP` : `+${t.points} EXP`;
+      let status;
+      if (t.key === 'read' || t.key === 'chat') status = `今日 ${count} / ${t.daily}`;
+      else if (t.key === 'signin') status = done ? '今日已签到 · 连续签到每天多 +5' : '今日未签到 · 连续签到每天多 +5';
+      else if (t.key === 'quiz') status = done ? '今日已完成' : '今日未完成';
+      else status = done ? '今日已自动记录' : '进入档案库时自动记录';
+      let actionHtml;
+      if (t.key === 'signin') {
+        actionHtml = `<button class="btn tiny${done ? '' : ' primary'}" type="button" data-task-signin ${done ? 'disabled' : ''}>${done ? '已签到' : '立即签到'}</button>`;
+      } else if (t.action === 'href') {
+        actionHtml = done
+          ? '<button class="btn tiny" type="button" disabled>今日已完成</button>'
+          : `<a class="btn tiny primary" href="${t.href}">${esc(t.cta)}</a>`;
+      } else {
+        actionHtml = `<span class="task-auto${done ? ' on' : ''}">${done ? '已记录' : '自动'}</span>`;
+      }
+      return `
+        <div class="task-row${done ? ' done' : ''}">
+          <div class="task-main">
+            <div class="task-title"><b>${esc(t.label)}</b><span class="tag ${done ? 'mint' : 'dim'}">${reward}</span></div>
+            <p class="task-desc">${esc(t.desc)}</p>
+            <div class="task-meta">${status}</div>
+          </div>
+          <div class="task-action">${actionHtml}</div>
+        </div>`;
+    }).join('');
+    $$('[data-task-signin]', list).forEach((btn) => btn.addEventListener('click', () => doSignin(btn)));
   }
 
   function renderQuiz() {
@@ -1474,6 +1734,7 @@
       code: 'SA-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 9000) + 1000)
     };
     try { localStorage.setItem('psyche.quiz.last', JSON.stringify(result)); } catch (e) {}
+    taskRecord('quiz', '');
 
     panel.innerHTML = `
       <div class="quiz-result">
@@ -1782,6 +2043,10 @@
         messages.push(res.message);
         setMode(res.mode);
         render();
+        if (target.type === 'public') {
+          const ref = (res.message && res.message.id) ? String(res.message.id) : ('m-' + Date.now());
+          taskRecord('chat', ref);
+        }
       };
       const fail = (err) => {
         if (err && err.code === 'login_required') toast('登录已失效，请重新登录。', true);
@@ -1817,6 +2082,7 @@
   function openCase(code) {
     const c = CASES.find((x) => x.code === code);
     if (!c) return;
+    taskRecord('read', code);
     const root = $('#modalRoot');
     root.innerHTML = `
       <div class="modal-backdrop" data-close="1"></div>
