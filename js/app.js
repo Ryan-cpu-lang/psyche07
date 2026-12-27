@@ -42,6 +42,8 @@
   /* 公网部署时禁止本地演示登录；file:// / localhost 预览保留 */
   const CLOUD_ONLY = !(location.protocol === 'file:' ||
     location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '');
+  /* 登录页也带版本号，避免更新后浏览器仍用缓存里的旧 login.html（版本与 index.html 资源参数保持一致） */
+  const LOGIN_PAGE = 'login.html?v=20261227c';
 
   /* ---------- 等级 / 管理员 ---------- */
   /* 只保存密钥的 SHA-256 哈希，源码里不存在明文密钥 */
@@ -332,7 +334,7 @@
     state._enteredOnce = false;
     try { sessionStorage.removeItem('psyche.next'); } catch (e) {}
     if (wasCloud) {
-      window.location.href = 'login.html';
+      window.location.href = LOGIN_PAGE;
       return;
     }
     location.hash = '#/login';
@@ -398,10 +400,19 @@
     finishBoot();
     if (window.Auth && !Auth.current()) {
       try { sessionStorage.setItem('psyche.next', path || '/overview'); } catch (e) {}
-      if (CLOUD_ONLY) { window.location.href = 'login.html'; return; }
+      if (CLOUD_ONLY) { window.location.href = LOGIN_PAGE; return; }
       location.hash = '#/login';
       renderAuth('login');
       return;
+    }
+    const before = (window.Auth && Auth.current) ? Auth.current() : null;
+    const beforeKey = before ? (before.level + ':' + before.role + ':' + before.name) : '';
+    if (window.Auth && Auth.refreshProfile) {
+      Auth.refreshProfile().then((u) => {
+        updateUserChip();
+        if (!u) return;
+        if ((u.level + ':' + u.role + ':' + u.name) !== beforeKey) route();
+      }).catch(() => {});
     }
     state.entered = true;
     setMode('app-mode');
@@ -786,7 +797,7 @@
     const raw = currentPath();
 
     if (AUTH_MODES[raw] && CLOUD_ONLY) {
-      window.location.href = 'login.html';
+      window.location.href = LOGIN_PAGE;
       return;
     }
 
@@ -808,7 +819,7 @@
     /* 公共频道允许访客只读；其他页面仍需要登录 */
     if (raw !== '/chat' && window.Auth && !Auth.current()) {
       try { sessionStorage.setItem('psyche.next', raw); } catch (e) {}
-      if (CLOUD_ONLY) { window.location.href = 'login.html'; return; }
+      if (CLOUD_ONLY) { window.location.href = LOGIN_PAGE; return; }
       location.replace('#/login');
       renderAuth('login');
       return;
@@ -1497,6 +1508,7 @@
       return `<div class="chat-system"><span>${esc(m.text)}</span></div>`;
     }
     const own = !!m.own;
+    const canDel = admin && !m.rawId; // 私信消息不在 messages 表里，不能套用公共频道删除
     const initial = String(m.author || '?').slice(0, 2);
     const lv = Number(m.level) || 1;
     const lvColor = userLevelColor(lv);
@@ -1508,7 +1520,7 @@
             <b>${esc(m.author)}</b>
             <span class="tag ${lvColor}">Lv.${lv}</span>
             <time>${window.PsycheChat ? PsycheChat.timeText(m.at) : ''}</time>
-            ${admin ? `<button class="chat-del" type="button" data-del="${esc(m.id)}" title="删除这条消息">✕</button>` : ''}
+            ${canDel ? `<button class="chat-del" type="button" data-del="${esc(m.id)}" title="删除这条消息">✕</button>` : ''}
           </div>
           <p>${esc(m.text)}</p>
         </div>
@@ -2071,8 +2083,11 @@
     if (path !== '/' && path !== '') {
       finishBoot();
       const go = () => route();
-      if (window.Auth && Auth.refreshCloud) Auth.refreshCloud().then(go, go);
-      else go();
+      if (window.Auth && Auth.refreshCloud) {
+        Auth.refreshCloud()
+          .then(() => (Auth.refreshProfile ? Auth.refreshProfile() : null))
+          .then(() => { updateUserChip(); go(); }, go);
+      } else go();
     } else {
       boot();
       setMode('landing-mode');

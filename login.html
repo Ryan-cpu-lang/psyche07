@@ -486,6 +486,7 @@
     var role = (profile && profile.role) || 'member';
     var rawLevel = Number(profile && profile.level);
     var level = rawLevel > 0 ? rawLevel : (role === 'admin' ? 100 : (role === 'moderator' ? 60 : 1));
+    if (role === 'admin') level = 100;
     level = Math.max(1, Math.min(100, Math.round(level)));
     return {
       id: username,
@@ -498,8 +499,16 @@
     };
   }
   function fetchProfile(uid) {
-    return sbRequest('/rest/v1/profiles?select=id,username,minecraft_name,role&id=eq.' + encodeURIComponent(uid))
-      .then(function (res) { return (res.body && res.body[0]) || null; });
+    /* profiles.level 决定登录后的等级与封存档案权限，必须一起查回来 */
+    var base = '/rest/v1/profiles?select=id,username,minecraft_name,role';
+    var withLevel = base + ',level&id=eq.' + encodeURIComponent(uid);
+    return sbRequest(withLevel)
+      .then(function (res) { return (res.body && res.body[0]) || null; })
+      .catch(function () {
+        /* 兼容还没有 level 列的旧表结构 */
+        return sbRequest(base + '&id=eq.' + encodeURIComponent(uid))
+          .then(function (res) { return (res.body && res.body[0]) || null; });
+      });
   }
   function fetchProfileWithRetry(uid, left) {
     left = (typeof left === 'number') ? left : 4;
@@ -532,11 +541,24 @@
       }
     }).catch(function () {});
   }
+  /* 用已保存的会话重新拉一次 profiles，让等级 / 角色变更在刷新页面后立即生效 */
+  function syncSessionProfile(s) {
+    if (!s || !s.user || !s.user.uid || !s.token) return Promise.resolve(s && s.user);
+    return fetchProfile(s.user.uid).then(function (profile) {
+      if (!profile) return s.user;
+      var fresh = mapUser({ id: s.user.uid, email: s.user.email }, profile);
+      var merged = Object.assign({}, s.user, fresh);
+      var remember = false;
+      try { remember = !!localStorage.getItem(SESSION_LOCAL); } catch (e) {}
+      setSession(merged, s.token, remember, { refresh: s.refresh, expiresAt: s.expiresAt });
+      return merged;
+    }).catch(function () { return s.user; });
+  }
   function restoreSession() {
     var s = currentSession();
     if (!s) return Promise.resolve(null);
-    if (s.expiresAt && s.expiresAt > Date.now()) return Promise.resolve(s.user);
-    if (!s.refresh) return Promise.resolve(s.user);
+    if (s.expiresAt && s.expiresAt > Date.now()) return syncSessionProfile(s);
+    if (!s.refresh) return syncSessionProfile(s);
     return sbRequest('/auth/v1/token?grant_type=refresh_token', {
       method: 'POST',
       body: JSON.stringify({ refresh_token: s.refresh })
@@ -548,11 +570,11 @@
         refresh: d.refresh_token,
         expiresAt: Date.now() + (d.expires_in || 3600) * 1000 - 30000
       });
-      return s.user;
+      return syncSessionProfile(currentSession() || s);
     }).catch(function (err) {
       if (err && (err.status === 400 || err.status === 401)) clearSession();
       var now = currentSession();
-      return now ? now.user : null;
+      return now ? syncSessionProfile(now) : null;
     });
   }
 
@@ -687,7 +709,7 @@
   /* ---------- UI ---------- */
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
-  var captchaCode = '';
+  /* 每个画布的核验码各存各的（canvas._code），登录 / 注册两个画布互不覆盖 */
 
   function showToast(text, red) {
     var el = $('#toast');
@@ -713,8 +735,9 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.scale(dpr, dpr);
     var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    captchaCode = '';
-    for (var i = 0; i < 4; i++) captchaCode += chars[Math.floor(Math.random() * chars.length)];
+    var code = '';
+    for (var i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    canvas._code = code;
     ctx.fillStyle = '#050a07';
     ctx.fillRect(0, 0, w, h);
     for (var n = 0; n < 46; n++) {
@@ -729,7 +752,7 @@
       ctx.lineTo(Math.random() * w, Math.random() * h);
       ctx.stroke();
     }
-    captchaCode.split('').forEach(function (ch, idx) {
+    code.split('').forEach(function (ch, idx) {
       ctx.save();
       ctx.translate(14 + idx * 25, 27 + (Math.random() * 6 - 3));
       ctx.rotate(Math.random() * 0.5 - 0.25);
@@ -757,12 +780,13 @@
     if (msg) { void el.offsetWidth; el.classList.add('show'); }
   }
 
-  function checkCaptcha(inputId, errorId) {
+  function checkCaptcha(inputId, errorId, canvasId) {
     var input = $('#' + inputId);
+    var canvas = $('#' + canvasId);
     var val = (input.value || '').trim().toUpperCase();
-    if (val !== captchaCode) {
+    if (!canvas || val !== canvas._code) {
       authError(errorId, '核验码不正确，请重新输入。');
-      drawCaptcha($('#captchaCanvas'));
+      drawCaptcha(canvas);
       input.value = '';
       return false;
     }
@@ -813,7 +837,7 @@
     var remember = $('#loginRemember').checked;
     if (!id) { authError('loginError', '请输入观测员编号。'); return; }
     if (!pwd) { authError('loginError', '请输入访问凭证。'); return; }
-    if (!checkCaptcha('loginCode', 'loginError')) return;
+    if (!checkCaptcha('loginCode', 'loginError', 'captchaCanvas')) return;
     authError('loginError', '');
     var btn = $('#loginSubmit');
     loading(btn, true);
@@ -847,7 +871,7 @@
     if (pwd.length < 6) { authError('registerError', '凭证至少 6 位。'); return; }
     if (pwd !== pwd2) { authError('registerError', '两次输入的凭证不一致。'); return; }
     if (!agree) { authError('registerError', '请先勾选同意《观测员守则》。'); return; }
-    if (!checkCaptcha('regCode', 'registerError')) return;
+    if (!checkCaptcha('regCode', 'registerError', 'captchaCanvas2')) return;
     authError('registerError', '');
     var btn = $('#registerSubmit');
     loading(btn, true, '登记中...');
@@ -955,7 +979,10 @@
     }
 
     restoreSession().then(function (user) {
-      if (!user) { view('login'); drawCaptcha($('#captchaCanvas')); }
+      if (!user) { view('login'); drawCaptcha($('#captchaCanvas')); return; }
+      /* 会话里的等级可能已被管理员改过，这里用刷新后的值更新成功页显示 */
+      var lvEl = $('#okLevel');
+      if (lvEl) lvEl.textContent = 'Lv.' + (user.level || 1);
     });
 
     // 左栏引语轮换

@@ -274,6 +274,9 @@
   }
 
   /* ---------- 私信 ---------- */
+  /* 是否支持 sender_level 列：首次遇到旧表结构（未跑 dm-sender-level.sql）时置为 false，避免每次发送都先失败一次 */
+  var senderLevelSupported = true;
+
   /* 旧表没有 sender_level 时按 profiles.level 兜底；新表 / 迁移后存发送时的显示等级 */
   function normalizeDM(row, me, levels) {
     var own = row.sender_id === me;
@@ -351,8 +354,8 @@
           .then(function (rows) {
             return { mode: 'cloud', messages: (rows || []).map(normalize) };
           })
+          /* 只把这一次结果降级为本地缓存，不永久切换模式：网络恢复后下一轮轮询会自动回到云端 */
           .catch(function () {
-            effectiveMode = 'local';
             return { mode: 'local', messages: loadLocal() };
           });
       }
@@ -426,7 +429,8 @@
       var me = identity();
 
       function attempt(uid) {
-        var payload = { sender_id: uid, recipient_id: otherId, sender_name: me.name, content: content, sender_level: me.level };
+        var payload = { sender_id: uid, recipient_id: otherId, sender_name: me.name, content: content };
+        if (senderLevelSupported) payload.sender_level = me.level;
         function post(body) {
           return req('/rest/v1/' + CONFIG.dmTable, {
             method: 'POST',
@@ -437,6 +441,7 @@
         /* 还没跑 dm-sender-level.sql 时列不存在：自动降级，不影响发送 */
         return post(payload).catch(function (err) {
           if (err && err.status === 400 && /sender_level|schema cache/i.test((err.detail || '') + ' ' + (err.message || ''))) {
+            senderLevelSupported = false;
             var fallback = {};
             Object.keys(payload).forEach(function (k) { if (k !== 'sender_level') fallback[k] = payload[k]; });
             return post(fallback);

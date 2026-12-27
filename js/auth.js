@@ -183,6 +183,39 @@
       });
     },
 
+    /* 用当前 token 拉一次 profiles，把角色 / 等级 / 名字同步进本地会话。
+       管理员在数据库改了等级后，用户刷新页面即可生效，不必退出重登。 */
+    refreshProfile: function () {
+      var cloud = readCloudSession();
+      if (!cloud || !cloud.user || !cloud.token || !cloud.user.uid) return Promise.resolve(Auth.current());
+      var uid = encodeURIComponent(cloud.user.uid);
+      return fetch(CLOUD.url + '/rest/v1/profiles?select=id,username,minecraft_name,role,level&id=eq.' + uid, {
+        headers: { 'apikey': CLOUD.key, 'Authorization': 'Bearer ' + cloud.token }
+      }).then(function (res) {
+        if (!res.ok) throw new Error('profile ' + res.status);
+        return res.json();
+      }).then(function (rows) {
+        var p = rows && rows[0];
+        if (!p) return Auth.current();
+        var user = cloud.user;
+        if (p.role) user.role = p.role;
+        var lv = Number(p.level);
+        if (lv > 0) user.level = Math.max(1, Math.min(100, Math.round(lv)));
+        if (p.role === 'admin') user.level = 100;
+        if (p.username) user.id = p.username;
+        if (p.minecraft_name) user.name = p.minecraft_name;
+        var slot = cloudSlot();
+        if (slot) {
+          try {
+            var cur = JSON.parse(slot.store.getItem(slot.key)) || {};
+            cur.user = user;
+            slot.store.setItem(slot.key, JSON.stringify(cur));
+          } catch (e) {}
+        }
+        return user;
+      }).catch(function () { return Auth.current(); });
+    },
+
     setSession: function (user, token, remember) {
       var payload = JSON.stringify({ user: user, token: token || 'local.', at: Date.now() });
       try {
